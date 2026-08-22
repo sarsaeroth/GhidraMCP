@@ -830,6 +830,43 @@ def disassemble_at(address: str) -> str:
     """
     return safe_post("disassemble_at", {"address": address})
 
+@mcp.tool()
+def save_program() -> str:
+    """
+    Save the current program to its project file. Renames, comments, types, and
+    byte patches live only in memory until this is called.
+
+    Returns:
+        Result message.
+    """
+    return safe_post("save_program", {})
+
+@mcp.tool()
+def undo(steps: int = 1) -> str:
+    """
+    Undo the last change(s) to the program.
+
+    Args:
+        steps: Number of changes to undo (default: 1)
+
+    Returns:
+        Result message naming what was undone.
+    """
+    return safe_post("undo", {"steps": steps})
+
+@mcp.tool()
+def redo(steps: int = 1) -> str:
+    """
+    Redo previously undone change(s).
+
+    Args:
+        steps: Number of changes to redo (default: 1)
+
+    Returns:
+        Result message naming what was redone.
+    """
+    return safe_post("redo", {"steps": steps})
+
 
 def main():
     parser = argparse.ArgumentParser(description="MCP server for Ghidra")

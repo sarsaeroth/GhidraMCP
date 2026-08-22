@@ -495,6 +495,21 @@ public class GhidraMCPPlugin extends Plugin {
             sendResponse(exchange, disassembleAt(params.get("address")));
         });
 
+        // ── Persistence / undo ───────────────────────────────────────────
+        server.createContext("/save_program", exchange -> {
+            sendResponse(exchange, saveProgram());
+        });
+
+        server.createContext("/undo", exchange -> {
+            Map<String, String> params = parsePostParams(exchange);
+            sendResponse(exchange, undoChanges(parseIntOrDefault(params.get("steps"), 1)));
+        });
+
+        server.createContext("/redo", exchange -> {
+            Map<String, String> params = parsePostParams(exchange);
+            sendResponse(exchange, redoChanges(parseIntOrDefault(params.get("steps"), 1)));
+        });
+
         server.setExecutor(null);
         new Thread(() -> {
             try {
@@ -2680,6 +2695,100 @@ public class GhidraMCPPlugin extends Plugin {
             return "Failed on Swing thread: " + e.getMessage();
         }
         return result.toString();
+    }
+
+    // Persistence: without saveProgram() every edit is lost when Ghidra exits
+
+    private String saveProgram() {
+        Program program = getCurrentProgram();
+        if (program == null) return "No program loaded";
+
+        StringBuilder result = new StringBuilder();
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                try {
+                    ghidra.framework.model.DomainFile df = program.getDomainFile();
+                    if (df == null) {
+                        result.append("Program has no associated project file");
+                        return;
+                    }
+                    if (!program.isChanged()) {
+                        result.append("No unsaved changes in ").append(program.getName());
+                        return;
+                    }
+                    df.save(TaskMonitor.DUMMY);
+                    result.append("Saved ").append(program.getName()).append(" to ").append(df.getPathname());
+                } catch (Exception e) {
+                    result.append("Error saving program: ").append(e.getMessage());
+                    Msg.error(this, "Error saving program", e);
+                }
+            });
+        } catch (InterruptedException | InvocationTargetException e) {
+            return "Failed on Swing thread: " + e.getMessage();
+        }
+        return result.toString();
+    }
+
+    private String undoChanges(int steps) {
+        Program program = getCurrentProgram();
+        if (program == null) return "No program loaded";
+        if (steps < 1) return "steps must be at least 1";
+
+        StringBuilder result = new StringBuilder();
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                try {
+                    int done = 0;
+                    for (int i = 0; i < steps; i++) {
+                        if (!program.canUndo()) break;
+                        String name = program.getUndoName();
+                        program.undo();
+                        result.append("Undid: ").append(name).append("\n");
+                        done++;
+                    }
+                    if (done == 0) {
+                        result.append("Nothing to undo");
+                    }
+                } catch (Exception e) {
+                    result.append("Error undoing: ").append(e.getMessage());
+                    Msg.error(this, "Error undoing", e);
+                }
+            });
+        } catch (InterruptedException | InvocationTargetException e) {
+            return "Failed on Swing thread: " + e.getMessage();
+        }
+        return result.toString().trim();
+    }
+
+    private String redoChanges(int steps) {
+        Program program = getCurrentProgram();
+        if (program == null) return "No program loaded";
+        if (steps < 1) return "steps must be at least 1";
+
+        StringBuilder result = new StringBuilder();
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                try {
+                    int done = 0;
+                    for (int i = 0; i < steps; i++) {
+                        if (!program.canRedo()) break;
+                        String name = program.getRedoName();
+                        program.redo();
+                        result.append("Redid: ").append(name).append("\n");
+                        done++;
+                    }
+                    if (done == 0) {
+                        result.append("Nothing to redo");
+                    }
+                } catch (Exception e) {
+                    result.append("Error redoing: ").append(e.getMessage());
+                    Msg.error(this, "Error redoing", e);
+                }
+            });
+        } catch (InterruptedException | InvocationTargetException e) {
+            return "Failed on Swing thread: " + e.getMessage();
+        }
+        return result.toString().trim();
     }
 
     @Override
