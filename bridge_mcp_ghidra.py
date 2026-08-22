@@ -15,6 +15,7 @@ import logging
 from urllib.parse import urljoin
 
 from mcp.server.fastmcp import FastMCP
+import tempfile
 
 DEFAULT_GHIDRA_SERVER = "http://127.0.0.1:8080/"
 
@@ -568,6 +569,128 @@ def get_callees(name: str, depth: int = 1) -> str:
         depth: How many levels down to traverse (default: 1).
     """
     return "\n".join(safe_get("get_callees", {"name": name, "depth": depth}))
+
+
+@mcp.tool()
+def run_script(project_name: str, program_name: str, script_body: str,
+               script_type: str = "java", project_dir: str = None,
+               timeout: int = 300) -> str:
+    """
+    Execute a Ghidra script against a program using the headless analyzer.
+    The script runs in a separate headless process with full Ghidra API access.
+
+    Args:
+        project_name: Name of the Ghidra project containing the program.
+        program_name: Name of the program/binary within the project.
+        script_body: The script source code to execute.
+        script_type: "java" or "python" (default: "java").
+        project_dir: Project directory (defaults to configured projects dir).
+        timeout: Execution timeout in seconds (default: 300).
+
+    Returns:
+        Script output (stdout/stderr).
+    """
+    if ghidra_path is None:
+        return "Error: --ghidra-path not set. Cannot run headless scripts."
+
+    headless = os.path.join(ghidra_path, "support", "analyzeHeadless")
+    if not os.path.isfile(headless):
+        return f"Error: analyzeHeadless not found at {headless}"
+
+    if project_dir is None:
+        if ghidra_projects_dir is not None:
+            project_dir = ghidra_projects_dir
+        else:
+            project_dir = os.path.join(os.path.expanduser("~"), "cerg", "projects")
+
+    if script_type == "java":
+        ext = ".java"
+    else:
+        ext = ".py"
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        script_file = os.path.join(tmpdir, "MCPScript" + ext)
+        with open(script_file, "w") as f:
+            f.write(script_body)
+
+        cmd = [
+            headless,
+            project_dir,
+            project_name,
+            "-process", program_name,
+            "-noanalysis",
+            "-readOnly",
+            "-scriptPath", tmpdir,
+            "-postScript", "MCPScript" + ext,
+        ]
+
+        try:
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            output = result.stdout
+            if result.stderr:
+                output += "\n--- stderr ---\n" + result.stderr[-2000:]
+
+            # Extract script output (lines after the script starts)
+            lines = output.splitlines()
+            script_output = []
+            capture = False
+            for line in lines:
+                if "MCPScript" in line or capture:
+                    capture = True
+                    script_output.append(line)
+
+            if script_output:
+                return "\n".join(script_output[-100:])
+            if output:
+                return output[-3000:]
+            return "(no output)"
+        except subprocess.TimeoutExpired:
+            return f"Error: Script timed out after {timeout}s"
+        except Exception as e:
+            return f"Error running script: {str(e)}"
+
+
+@mcp.tool()
+def list_scripts(script_dirs: str = None) -> str:
+    """
+    List available Ghidra scripts in the default script directories.
+
+    Args:
+        script_dirs: Comma-separated list of directories to search. Defaults to Ghidra's built-in script dirs.
+
+    Returns:
+        List of script files found.
+    """
+    if ghidra_path is None:
+        return "Error: --ghidra-path not set."
+
+    dirs = []
+    if script_dirs:
+        for d in script_dirs.split(","):
+            dirs.append(d.strip())
+    else:
+        # default Ghidra script directories
+        ghidra_scripts = os.path.join(ghidra_path, "Ghidra", "Features", "Base", "ghidra_scripts")
+        if os.path.isdir(ghidra_scripts):
+            dirs.append(ghidra_scripts)
+        home_scripts = os.path.join(os.path.expanduser("~"), "ghidra_scripts")
+        if os.path.isdir(home_scripts):
+            dirs.append(home_scripts)
+
+    if not dirs:
+        return "No script directories found."
+
+    results = []
+    for d in dirs:
+        if not os.path.isdir(d):
+            continue
+        for f in sorted(os.listdir(d)):
+            if f.endswith((".java", ".py")):
+                results.append(f"{d}/{f}")
+
+    if not results:
+        return "No scripts found."
+    return f"Found {len(results)} script(s):\n" + "\n".join(results[:200])
 
 
 
