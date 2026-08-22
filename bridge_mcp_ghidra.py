@@ -926,6 +926,45 @@ def search_scalars(value: str, max_results: int = 100) -> list:
     """
     return safe_get("search_scalars", {"value": value, "max_results": max_results})
 
+@mcp.tool()
+def list_open_programs() -> list:
+    """
+    List programs currently open in the Ghidra tool, marking the active one.
+    Every other tool operates on the active program.
+
+    Returns:
+        Open program names with their project paths.
+    """
+    return safe_get("list_open_programs")
+
+@mcp.tool()
+def select_program(name: str) -> str:
+    """
+    Make an already-open program the active one, so subsequent tool calls
+    operate on it.
+
+    Args:
+        name: Program name or project path, as shown by list_open_programs()
+
+    Returns:
+        Result message.
+    """
+    return safe_post("select_program", {"name": name})
+
+@mcp.tool()
+def open_program(path: str) -> str:
+    """
+    Open a program from the current Ghidra project and make it active. Use after
+    import_binary() to work on a newly imported sample.
+
+    Args:
+        path: Project path of the program (e.g. "/samples/malware.exe")
+
+    Returns:
+        Result message.
+    """
+    return safe_post("open_program", {"path": path})
+
 
 def main():
     parser = argparse.ArgumentParser(description="MCP server for Ghidra")

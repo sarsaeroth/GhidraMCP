@@ -535,6 +535,21 @@ public class GhidraMCPPlugin extends Plugin {
             sendResponse(exchange, searchScalars(value, maxResults));
         });
 
+        // ── Program selection ────────────────────────────────────────────
+        server.createContext("/list_open_programs", exchange -> {
+            sendResponse(exchange, listOpenPrograms());
+        });
+
+        server.createContext("/select_program", exchange -> {
+            Map<String, String> params = parsePostParams(exchange);
+            sendResponse(exchange, selectProgram(params.get("name")));
+        });
+
+        server.createContext("/open_program", exchange -> {
+            Map<String, String> params = parsePostParams(exchange);
+            sendResponse(exchange, openProgram(params.get("path")));
+        });
+
         server.setExecutor(null);
         new Thread(() -> {
             try {
@@ -2932,6 +2947,97 @@ public class GhidraMCPPlugin extends Plugin {
         if (results.isEmpty()) return String.format("No instructions using scalar %s", valueStr);
         results.add(0, String.format("%d instruction(s) using %s:", results.size(), valueStr));
         return String.join("\n", results);
+    }
+
+    // Program selection: every endpoint acts on ProgramManager's current program
+
+    private String listOpenPrograms() {
+        ProgramManager pm = tool.getService(ProgramManager.class);
+        if (pm == null) return "ProgramManager service not available";
+
+        Program[] open = pm.getAllOpenPrograms();
+        if (open == null || open.length == 0) return "No programs open";
+
+        Program current = pm.getCurrentProgram();
+        List<String> lines = new ArrayList<>();
+        for (Program p : open) {
+            ghidra.framework.model.DomainFile df = p.getDomainFile();
+            lines.add(String.format("%s%s%s",
+                p == current ? "* " : "  ",
+                p.getName(),
+                df != null ? "  (" + df.getPathname() + ")" : ""));
+        }
+        lines.add(0, "Open programs (* = active):");
+        return String.join("\n", lines);
+    }
+
+    private String selectProgram(String name) {
+        if (name == null || name.isEmpty()) return "name is required";
+        ProgramManager pm = tool.getService(ProgramManager.class);
+        if (pm == null) return "ProgramManager service not available";
+
+        Program[] open = pm.getAllOpenPrograms();
+        if (open == null || open.length == 0) return "No programs open";
+
+        Program match = null;
+        for (Program p : open) {
+            ghidra.framework.model.DomainFile df = p.getDomainFile();
+            if (name.equals(p.getName()) || (df != null && name.equals(df.getPathname()))) {
+                match = p;
+                break;
+            }
+        }
+        if (match == null) return "No open program named " + name;
+
+        final Program target = match;
+        StringBuilder result = new StringBuilder();
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                pm.setCurrentProgram(target);
+                result.append("Active program is now ").append(target.getName());
+            });
+        } catch (InterruptedException | InvocationTargetException e) {
+            return "Failed on Swing thread: " + e.getMessage();
+        }
+        return result.toString();
+    }
+
+    private String openProgram(String path) {
+        if (path == null || path.isEmpty()) return "path is required";
+        ProgramManager pm = tool.getService(ProgramManager.class);
+        if (pm == null) return "ProgramManager service not available";
+
+        StringBuilder result = new StringBuilder();
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                try {
+                    ghidra.framework.model.Project project = tool.getProject();
+                    if (project == null) {
+                        result.append("No active project");
+                        return;
+                    }
+                    ghidra.framework.model.DomainFile df =
+                        project.getProjectData().getFile(path);
+                    if (df == null) {
+                        result.append("No file at project path ").append(path);
+                        return;
+                    }
+                    Program opened = pm.openProgram(df);
+                    if (opened == null) {
+                        result.append("Failed to open ").append(path);
+                        return;
+                    }
+                    pm.setCurrentProgram(opened);
+                    result.append("Opened and activated ").append(opened.getName());
+                } catch (Exception e) {
+                    result.append("Error opening program: ").append(e.getMessage());
+                    Msg.error(this, "Error opening program", e);
+                }
+            });
+        } catch (InterruptedException | InvocationTargetException e) {
+            return "Failed on Swing thread: " + e.getMessage();
+        }
+        return result.toString();
     }
 
     @Override
