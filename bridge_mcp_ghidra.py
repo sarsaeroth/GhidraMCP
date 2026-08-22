@@ -756,6 +756,80 @@ def analysis_status() -> str:
     return "\n".join(safe_get("analysis_status"))
 
 
+@mcp.tool()
+def create_function(address: str, name: str = None) -> str:
+    """
+    Create a function at the given address. Use when analysis missed a function
+    (common in stripped, packed, or obfuscated code).
+
+    Args:
+        address: Entry point address in hex (e.g. "0x401000")
+        name: Optional name for the new function (default: Ghidra's FUN_ naming)
+
+    Returns:
+        Result message with the created function's name and entry point.
+    """
+    params = {"address": address}
+    if name:
+        params["name"] = name
+    return safe_post("create_function", params)
+
+@mcp.tool()
+def delete_function(address: str) -> str:
+    """
+    Delete the function at the given address, leaving its instructions intact.
+
+    Args:
+        address: Entry point address of the function in hex
+
+    Returns:
+        Result message.
+    """
+    return safe_post("delete_function", {"address": address})
+
+@mcp.tool()
+def create_label(address: str, name: str) -> str:
+    """
+    Create a user-defined label (symbol) at an address.
+
+    Args:
+        address: Address in hex (e.g. "0x401000")
+        name: Label name
+
+    Returns:
+        Result message.
+    """
+    return safe_post("create_label", {"address": address, "name": name})
+
+@mcp.tool()
+def undefine(address: str, length: int = 1) -> str:
+    """
+    Clear code units (instructions or data) over a range, returning it to
+    undefined bytes. Useful before re-disassembling misidentified regions.
+
+    Args:
+        address: Start address in hex
+        length: Number of bytes to clear (default: 1)
+
+    Returns:
+        Result message.
+    """
+    return safe_post("undefine", {"address": address, "length": length})
+
+@mcp.tool()
+def disassemble_at(address: str) -> str:
+    """
+    Disassemble at an address, following flow. Pairs with undefine() to fix
+    regions Ghidra parsed incorrectly, or with patch_bytes() after an edit.
+
+    Args:
+        address: Address in hex to begin disassembly at
+
+    Returns:
+        Result message with the number of instructions created.
+    """
+    return safe_post("disassemble_at", {"address": address})
+
 
 def main():
     parser = argparse.ArgumentParser(description="MCP server for Ghidra")

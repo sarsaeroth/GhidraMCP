@@ -468,6 +468,33 @@ public class GhidraMCPPlugin extends Plugin {
             sendResponse(exchange, getAnalysisStatus());
         });
 
+        // ── Symbol / function creation ───────────────────────────────────
+        server.createContext("/create_function", exchange -> {
+            Map<String, String> params = parsePostParams(exchange);
+            sendResponse(exchange, createFunctionAt(params.get("address"), params.get("name")));
+        });
+
+        server.createContext("/delete_function", exchange -> {
+            Map<String, String> params = parsePostParams(exchange);
+            sendResponse(exchange, deleteFunctionAt(params.get("address")));
+        });
+
+        server.createContext("/create_label", exchange -> {
+            Map<String, String> params = parsePostParams(exchange);
+            sendResponse(exchange, createLabelAt(params.get("address"), params.get("name")));
+        });
+
+        server.createContext("/undefine", exchange -> {
+            Map<String, String> params = parsePostParams(exchange);
+            int length = parseIntOrDefault(params.get("length"), 1);
+            sendResponse(exchange, undefineRange(params.get("address"), length));
+        });
+
+        server.createContext("/disassemble_at", exchange -> {
+            Map<String, String> params = parsePostParams(exchange);
+            sendResponse(exchange, disassembleAt(params.get("address")));
+        });
+
         server.setExecutor(null);
         new Thread(() -> {
             try {
@@ -2469,6 +2496,190 @@ public class GhidraMCPPlugin extends Plugin {
         } catch (Exception e) {
             return "Error getting analysis status: " + e.getMessage();
         }
+    }
+
+    // Symbol and function creation: recover from missed or wrong analysis
+
+    private String createFunctionAt(String addressStr, String name) {
+        Program program = getCurrentProgram();
+        if (program == null) return "No program loaded";
+        if (addressStr == null || addressStr.isEmpty()) return "address is required";
+
+        AtomicBoolean success = new AtomicBoolean(false);
+        StringBuilder result = new StringBuilder();
+
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                int tx = program.startTransaction("Create function at " + addressStr);
+                try {
+                    Address addr = program.getAddressFactory().getAddress(addressStr);
+                    Function existing = program.getFunctionManager().getFunctionAt(addr);
+                    if (existing != null) {
+                        result.append("Function already exists at ").append(addr)
+                              .append(": ").append(existing.getName());
+                        return;
+                    }
+
+                    ghidra.app.cmd.function.CreateFunctionCmd cmd =
+                        new ghidra.app.cmd.function.CreateFunctionCmd(name, addr, null,
+                            SourceType.USER_DEFINED);
+                    if (cmd.applyTo(program)) {
+                        Function created = program.getFunctionManager().getFunctionAt(addr);
+                        result.append("Created function ")
+                              .append(created != null ? created.getName() : "(unknown)")
+                              .append(" at ").append(addr);
+                        success.set(true);
+                    } else {
+                        result.append("Failed to create function: ").append(cmd.getStatusMsg());
+                    }
+                } catch (Exception e) {
+                    result.append("Error creating function: ").append(e.getMessage());
+                    Msg.error(this, "Error creating function", e);
+                } finally {
+                    program.endTransaction(tx, success.get());
+                }
+            });
+        } catch (InterruptedException | InvocationTargetException e) {
+            return "Failed on Swing thread: " + e.getMessage();
+        }
+        return result.toString();
+    }
+
+    private String deleteFunctionAt(String addressStr) {
+        Program program = getCurrentProgram();
+        if (program == null) return "No program loaded";
+        if (addressStr == null || addressStr.isEmpty()) return "address is required";
+
+        AtomicBoolean success = new AtomicBoolean(false);
+        StringBuilder result = new StringBuilder();
+
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                int tx = program.startTransaction("Delete function at " + addressStr);
+                try {
+                    Address addr = program.getAddressFactory().getAddress(addressStr);
+                    Function func = program.getFunctionManager().getFunctionAt(addr);
+                    if (func == null) {
+                        result.append("No function at ").append(addr);
+                        return;
+                    }
+                    String funcName = func.getName();
+                    ghidra.app.cmd.function.DeleteFunctionCmd cmd =
+                        new ghidra.app.cmd.function.DeleteFunctionCmd(addr);
+                    if (cmd.applyTo(program)) {
+                        result.append("Deleted function ").append(funcName).append(" at ").append(addr);
+                        success.set(true);
+                    } else {
+                        result.append("Failed to delete function: ").append(cmd.getStatusMsg());
+                    }
+                } catch (Exception e) {
+                    result.append("Error deleting function: ").append(e.getMessage());
+                    Msg.error(this, "Error deleting function", e);
+                } finally {
+                    program.endTransaction(tx, success.get());
+                }
+            });
+        } catch (InterruptedException | InvocationTargetException e) {
+            return "Failed on Swing thread: " + e.getMessage();
+        }
+        return result.toString();
+    }
+
+    private String createLabelAt(String addressStr, String name) {
+        Program program = getCurrentProgram();
+        if (program == null) return "No program loaded";
+        if (addressStr == null || addressStr.isEmpty()) return "address is required";
+        if (name == null || name.isEmpty()) return "name is required";
+
+        AtomicBoolean success = new AtomicBoolean(false);
+        StringBuilder result = new StringBuilder();
+
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                int tx = program.startTransaction("Create label " + name);
+                try {
+                    Address addr = program.getAddressFactory().getAddress(addressStr);
+                    program.getSymbolTable().createLabel(addr, name, SourceType.USER_DEFINED);
+                    result.append("Created label ").append(name).append(" at ").append(addr);
+                    success.set(true);
+                } catch (Exception e) {
+                    result.append("Error creating label: ").append(e.getMessage());
+                    Msg.error(this, "Error creating label", e);
+                } finally {
+                    program.endTransaction(tx, success.get());
+                }
+            });
+        } catch (InterruptedException | InvocationTargetException e) {
+            return "Failed on Swing thread: " + e.getMessage();
+        }
+        return result.toString();
+    }
+
+    private String undefineRange(String addressStr, int length) {
+        Program program = getCurrentProgram();
+        if (program == null) return "No program loaded";
+        if (addressStr == null || addressStr.isEmpty()) return "address is required";
+        if (length < 1) return "length must be at least 1";
+
+        AtomicBoolean success = new AtomicBoolean(false);
+        StringBuilder result = new StringBuilder();
+
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                int tx = program.startTransaction("Undefine at " + addressStr);
+                try {
+                    Address start = program.getAddressFactory().getAddress(addressStr);
+                    Address end = start.add(length - 1);
+                    program.getListing().clearCodeUnits(start, end, false);
+                    result.append(String.format("Cleared %d byte(s) from %s to %s", length, start, end));
+                    success.set(true);
+                } catch (Exception e) {
+                    result.append("Error undefining range: ").append(e.getMessage());
+                    Msg.error(this, "Error undefining range", e);
+                } finally {
+                    program.endTransaction(tx, success.get());
+                }
+            });
+        } catch (InterruptedException | InvocationTargetException e) {
+            return "Failed on Swing thread: " + e.getMessage();
+        }
+        return result.toString();
+    }
+
+    private String disassembleAt(String addressStr) {
+        Program program = getCurrentProgram();
+        if (program == null) return "No program loaded";
+        if (addressStr == null || addressStr.isEmpty()) return "address is required";
+
+        AtomicBoolean success = new AtomicBoolean(false);
+        StringBuilder result = new StringBuilder();
+
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                int tx = program.startTransaction("Disassemble at " + addressStr);
+                try {
+                    Address addr = program.getAddressFactory().getAddress(addressStr);
+                    ghidra.app.cmd.disassemble.DisassembleCommand cmd =
+                        new ghidra.app.cmd.disassemble.DisassembleCommand(addr, null, true);
+                    if (cmd.applyTo(program, TaskMonitor.DUMMY)) {
+                        long count = cmd.getDisassembledAddressSet() != null
+                            ? cmd.getDisassembledAddressSet().getNumAddresses() : 0;
+                        result.append(String.format("Disassembled %d byte(s) starting at %s", count, addr));
+                        success.set(true);
+                    } else {
+                        result.append("Disassembly failed: ").append(cmd.getStatusMsg());
+                    }
+                } catch (Exception e) {
+                    result.append("Error disassembling: ").append(e.getMessage());
+                    Msg.error(this, "Error disassembling", e);
+                } finally {
+                    program.endTransaction(tx, success.get());
+                }
+            });
+        } catch (InterruptedException | InvocationTargetException e) {
+            return "Failed on Swing thread: " + e.getMessage();
+        }
+        return result.toString();
     }
 
     @Override
