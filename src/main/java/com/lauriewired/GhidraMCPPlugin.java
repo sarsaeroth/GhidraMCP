@@ -61,6 +61,7 @@ import ghidra.program.model.data.StructureDataType;
 import ghidra.program.model.data.EnumDataType;
 import ghidra.program.model.data.CategoryPath;
 import ghidra.program.model.data.Category;
+import ghidra.app.plugin.core.analysis.AutoAnalysisManager;
 
 @PluginInfo(
     status = PluginStatus.RELEASED,
@@ -453,6 +454,18 @@ public class GhidraMCPPlugin extends Plugin {
             String address = params.get("address");
             String instruction = params.get("instruction");
             sendResponse(exchange, assembleInstruction(address, instruction));
+        });
+
+        // ── Reanalysis ───────────────────────────────────────────────────
+        server.createContext("/reanalyze", exchange -> {
+            Map<String, String> qparams = parseQueryParams(exchange);
+            String startAddr = qparams.get("start");
+            String endAddr = qparams.get("end");
+            sendResponse(exchange, triggerReanalysis(startAddr, endAddr));
+        });
+
+        server.createContext("/analysis_status", exchange -> {
+            sendResponse(exchange, getAnalysisStatus());
         });
 
         server.setExecutor(null);
@@ -2392,6 +2405,70 @@ public class GhidraMCPPlugin extends Plugin {
             return "Failed on Swing thread: " + e.getMessage();
         }
         return result.toString();
+    }
+
+    // ----------------------------------------------------------------------------------
+    // Reanalysis
+    // ----------------------------------------------------------------------------------
+
+    private String triggerReanalysis(String startAddrStr, String endAddrStr) {
+        Program program = getCurrentProgram();
+        if (program == null) return "No program loaded";
+
+        try {
+            AutoAnalysisManager mgr = AutoAnalysisManager.getAnalysisManager(program);
+
+            if (startAddrStr != null && !startAddrStr.isEmpty() &&
+                endAddrStr != null && !endAddrStr.isEmpty()) {
+                Address start = program.getAddressFactory().getAddress(startAddrStr);
+                Address end = program.getAddressFactory().getAddress(endAddrStr);
+                ghidra.program.model.address.AddressSet addrSet =
+                    new ghidra.program.model.address.AddressSet(start, end);
+                mgr.reAnalyzeAll(addrSet);
+                return String.format("Reanalysis triggered for range %s - %s", start, end);
+            } else {
+                mgr.reAnalyzeAll(program.getMemory());
+                return "Full reanalysis triggered for entire program";
+            }
+        } catch (Exception e) {
+            return "Error triggering reanalysis: " + e.getMessage();
+        }
+    }
+
+    private String getAnalysisStatus() {
+        Program program = getCurrentProgram();
+        if (program == null) return "No program loaded";
+
+        try {
+            AutoAnalysisManager mgr = AutoAnalysisManager.getAnalysisManager(program);
+            boolean analyzing = mgr.isAnalyzing();
+
+            String analyzingStr;
+            if (analyzing) {
+                analyzingStr = "YES (in progress)";
+            } else {
+                analyzingStr = "NO (idle)";
+            }
+
+            StringBuilder sb = new StringBuilder();
+            sb.append("Program: ").append(program.getName()).append("\n");
+            sb.append("Analyzing: ").append(analyzingStr).append("\n");
+            sb.append("Functions: ").append(program.getFunctionManager().getFunctionCount()).append("\n");
+            sb.append("Symbols: ").append(program.getSymbolTable().getNumSymbols()).append("\n");
+
+            long totalBytes = 0;
+            int blocks = 0;
+            for (MemoryBlock block : program.getMemory().getBlocks()) {
+                totalBytes += block.getSize();
+                blocks++;
+            }
+            sb.append("Memory blocks: ").append(blocks).append("\n");
+            sb.append("Total memory: ").append(totalBytes).append(" bytes\n");
+
+            return sb.toString();
+        } catch (Exception e) {
+            return "Error getting analysis status: " + e.getMessage();
+        }
     }
 
     @Override

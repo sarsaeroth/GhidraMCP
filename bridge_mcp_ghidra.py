@@ -730,6 +730,32 @@ def assemble(address: str, instruction: str) -> str:
     return safe_post("assemble", {"address": address, "instruction": instruction})
 
 
+@mcp.tool()
+def reanalyze(start: str = None, end: str = None) -> str:
+    """
+    Trigger Ghidra's auto-analysis on the current program.
+    Useful after patching bytes, defining new types, or creating functions.
+
+    Args:
+        start: Start address of range to reanalyze (omit for full program).
+        end: End address of range to reanalyze (omit for full program).
+    """
+    params = {}
+    if start:
+        params["start"] = start
+    if end:
+        params["end"] = end
+    return "\n".join(safe_get("reanalyze", params))
+
+
+@mcp.tool()
+def analysis_status() -> str:
+    """
+    Get the current analysis status of the program (analyzing, function count, etc.)
+    """
+    return "\n".join(safe_get("analysis_status"))
+
+
 
 def main():
     parser = argparse.ArgumentParser(description="MCP server for Ghidra")
