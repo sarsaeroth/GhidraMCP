@@ -433,6 +433,28 @@ public class GhidraMCPPlugin extends Plugin {
             sendResponse(exchange, getCallees(name, depth));
         });
 
+        // ── Patch / binary editing ───────────────────────────────────────
+        server.createContext("/patch_bytes", exchange -> {
+            Map<String, String> params = parsePostParams(exchange);
+            String address = params.get("address");
+            String hexBytes = params.get("bytes");
+            sendResponse(exchange, patchBytes(address, hexBytes));
+        });
+
+        server.createContext("/read_bytes", exchange -> {
+            Map<String, String> qparams = parseQueryParams(exchange);
+            String address = qparams.get("address");
+            int length = parseIntOrDefault(qparams.get("length"), 16);
+            sendResponse(exchange, readBytes(address, length));
+        });
+
+        server.createContext("/assemble", exchange -> {
+            Map<String, String> params = parsePostParams(exchange);
+            String address = params.get("address");
+            String instruction = params.get("instruction");
+            sendResponse(exchange, assembleInstruction(address, instruction));
+        });
+
         server.setExecutor(null);
         new Thread(() -> {
             try {
@@ -2206,6 +2228,170 @@ public class GhidraMCPPlugin extends Plugin {
             if (f.getName().equals(name)) return f;
         }
         return null;
+    }
+
+    // ----------------------------------------------------------------------------------
+    // Patch / binary editing
+    // ----------------------------------------------------------------------------------
+
+    private String patchBytes(String addressStr, String hexBytes) {
+        Program program = getCurrentProgram();
+        if (program == null) return "No program loaded";
+        if (addressStr == null || hexBytes == null) return "address and bytes are required";
+
+        AtomicBoolean success = new AtomicBoolean(false);
+        StringBuilder result = new StringBuilder();
+
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                int tx = program.startTransaction("Patch bytes at " + addressStr);
+                try {
+                    Address addr = program.getAddressFactory().getAddress(addressStr);
+                    String cleaned = hexBytes.replaceAll("\\s+", "");
+                    if (cleaned.length() % 2 != 0) {
+                        result.append("Error: odd number of hex characters");
+                        return;
+                    }
+                    byte[] bytes = new byte[cleaned.length() / 2];
+                    for (int i = 0; i < bytes.length; i++) {
+                        bytes[i] = (byte) Integer.parseInt(cleaned.substring(i * 2, i * 2 + 2), 16);
+                    }
+
+                    // Read original bytes for display
+                    byte[] original = new byte[bytes.length];
+                    program.getMemory().getBytes(addr, original);
+
+                    program.getMemory().setBytes(addr, bytes);
+
+                    StringBuilder origHex = new StringBuilder();
+                    StringBuilder newHex = new StringBuilder();
+                    for (int i = 0; i < bytes.length; i++) {
+                        origHex.append(String.format("%02X ", original[i] & 0xFF));
+                        newHex.append(String.format("%02X ", bytes[i] & 0xFF));
+                    }
+                    result.append(String.format("Patched %d byte(s) at %s\nOriginal: %s\nNew:      %s",
+                        bytes.length, addr, origHex.toString().trim(), newHex.toString().trim()));
+                    success.set(true);
+                } catch (Exception e) {
+                    result.append("Error patching bytes: ").append(e.getMessage());
+                    Msg.error(this, "Error patching bytes", e);
+                } finally {
+                    program.endTransaction(tx, success.get());
+                }
+            });
+        } catch (InterruptedException | InvocationTargetException e) {
+            return "Failed on Swing thread: " + e.getMessage();
+        }
+        return result.toString();
+    }
+
+    private String readBytes(String addressStr, int length) {
+        Program program = getCurrentProgram();
+        if (program == null) return "No program loaded";
+        if (addressStr == null) return "Address is required";
+        if (length <= 0 || length > 4096) return "Length must be between 1 and 4096";
+
+        try {
+            Address addr = program.getAddressFactory().getAddress(addressStr);
+            byte[] bytes = new byte[length];
+            int read = program.getMemory().getBytes(addr, bytes);
+
+            StringBuilder hexLine = new StringBuilder();
+            StringBuilder asciiLine = new StringBuilder();
+            StringBuilder result = new StringBuilder();
+            result.append(String.format("Reading %d bytes at %s:\n\n", read, addr));
+
+            for (int i = 0; i < read; i++) {
+                if (i > 0 && i % 16 == 0) {
+                    result.append(String.format("  %s  |%s|\n", hexLine, asciiLine));
+                    hexLine.setLength(0);
+                    asciiLine.setLength(0);
+                }
+                if (i % 16 == 0) {
+                    result.append(String.format("%s: ", addr.add(i)));
+                }
+                hexLine.append(String.format("%02X ", bytes[i] & 0xFF));
+                char c = (char)(bytes[i] & 0xFF);
+                char display;
+                if (c >= 32 && c < 127) {
+                    display = c;
+                } else {
+                    display = '.';
+                }
+                asciiLine.append(display);
+            }
+            // flush last line; pad hex to 48 chars (16 * 3)
+            if (hexLine.length() > 0) {
+                while (hexLine.length() < 48) {
+                    hexLine.append(' ');
+                }
+                result.append(String.format("  %s  |%s|\n", hexLine, asciiLine));
+            }
+
+            return result.toString();
+        } catch (Exception e) {
+            return "Error reading bytes: " + e.getMessage();
+        }
+    }
+
+    private String assembleInstruction(String addressStr, String instruction) {
+        Program program = getCurrentProgram();
+        if (program == null) return "No program loaded";
+        if (addressStr == null || instruction == null) return "address and instruction are required";
+
+        AtomicBoolean success = new AtomicBoolean(false);
+        StringBuilder result = new StringBuilder();
+
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                int tx = program.startTransaction("Assemble instruction at " + addressStr);
+                try {
+                    Address addr = program.getAddressFactory().getAddress(addressStr);
+                    ghidra.app.plugin.assembler.Assembler assembler =
+                        ghidra.app.plugin.assembler.Assemblers.getAssembler(program);
+
+                    byte[] assembled = assembler.assembleLine(addr, instruction);
+                    if (assembled == null || assembled.length == 0) {
+                        result.append("Error: assembler returned no bytes for: ").append(instruction);
+                        return;
+                    }
+
+                    // capture old instruction for display
+                    Instruction oldInstr = program.getListing().getInstructionAt(addr);
+                    String oldMnemonic;
+                    if (oldInstr != null) {
+                        oldMnemonic = oldInstr.toString();
+                    } else {
+                        oldMnemonic = "(no instruction)";
+                    }
+
+                    program.getMemory().setBytes(addr, assembled);
+
+                    // clear and re-disassemble at the patch site
+                    program.getListing().clearCodeUnits(addr, addr.add(assembled.length - 1), false);
+                    ghidra.app.cmd.disassemble.DisassembleCommand cmd =
+                        new ghidra.app.cmd.disassemble.DisassembleCommand(addr, null, true);
+                    cmd.applyTo(program, new ConsoleTaskMonitor());
+
+                    StringBuilder hexStr = new StringBuilder();
+                    for (byte b : assembled) {
+                        hexStr.append(String.format("%02X ", b & 0xFF));
+                    }
+
+                    result.append(String.format("Assembled at %s:\n  Old: %s\n  New: %s\n  Bytes: %s",
+                        addr, oldMnemonic, instruction, hexStr.toString().trim()));
+                    success.set(true);
+                } catch (Exception e) {
+                    result.append("Error assembling: ").append(e.getMessage());
+                    Msg.error(this, "Error assembling instruction", e);
+                } finally {
+                    program.endTransaction(tx, success.get());
+                }
+            });
+        } catch (InterruptedException | InvocationTargetException e) {
+            return "Failed on Swing thread: " + e.getMessage();
+        }
+        return result.toString();
     }
 
     @Override

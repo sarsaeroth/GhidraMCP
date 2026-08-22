@@ -693,6 +693,43 @@ def list_scripts(script_dirs: str = None) -> str:
     return f"Found {len(results)} script(s):\n" + "\n".join(results[:200])
 
 
+@mcp.tool()
+def patch_bytes(address: str, hex_bytes: str) -> str:
+    """
+    Write hex bytes at a given address in program memory.
+
+    Args:
+        address: Target address (e.g. "0x00401000").
+        hex_bytes: Hex string of bytes to write (e.g. "90 90 90" or "CC").
+    """
+    return safe_post("patch_bytes", {"address": address, "bytes": hex_bytes})
+
+
+@mcp.tool()
+def read_bytes(address: str, length: int = 16) -> str:
+    """
+    Read bytes from program memory at a given address. Returns hex dump.
+
+    Args:
+        address: Start address (e.g. "0x00401000").
+        length: Number of bytes to read (default: 16, max: 4096).
+    """
+    return "\n".join(safe_get("read_bytes", {"address": address, "length": length}))
+
+
+@mcp.tool()
+def assemble(address: str, instruction: str) -> str:
+    """
+    Assemble an instruction and write it at the given address.
+    Replaces the existing instruction bytes.
+
+    Args:
+        address: Address to write the instruction at (e.g. "0x00401000").
+        instruction: Assembly instruction (e.g. "NOP", "MOV EAX, 0", "JMP 0x401050").
+    """
+    return safe_post("assemble", {"address": address, "instruction": instruction})
+
+
 
 def main():
     parser = argparse.ArgumentParser(description="MCP server for Ghidra")
