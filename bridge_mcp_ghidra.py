@@ -867,6 +867,65 @@ def redo(steps: int = 1) -> str:
     """
     return safe_post("redo", {"steps": steps})
 
+@mcp.tool()
+def search_decompiled(pattern: str, max_functions: int = 200, max_results: int = 50,
+                      case_sensitive: bool = False) -> list:
+    """
+    Search decompiled C output across functions for a regex pattern. Answers
+    questions like "which functions call VirtualAlloc" that a name search cannot.
+
+    Decompilation is expensive; max_functions bounds how many are decompiled.
+
+    Args:
+        pattern: Regular expression to match against decompiled C
+        max_functions: Maximum functions to decompile (default: 200)
+        max_results: Maximum matches to return (default: 50)
+        case_sensitive: Match case-sensitively (default: False)
+
+    Returns:
+        Matching functions with the matching line from their decompilation.
+    """
+    return safe_get("search_decompiled", {
+        "pattern": pattern,
+        "max_functions": max_functions,
+        "max_results": max_results,
+        "case_sensitive": str(case_sensitive).lower(),
+    })
+
+@mcp.tool()
+def search_instructions(pattern: str, max_results: int = 100, case_sensitive: bool = False) -> list:
+    """
+    Search disassembly text for a regex pattern across the whole program.
+
+    Args:
+        pattern: Regular expression matched against each instruction's text
+        max_results: Maximum matches to return (default: 100)
+        case_sensitive: Match case-sensitively (default: False)
+
+    Returns:
+        Matching addresses with instruction text and containing function.
+    """
+    return safe_get("search_instructions", {
+        "pattern": pattern,
+        "max_results": max_results,
+        "case_sensitive": str(case_sensitive).lower(),
+    })
+
+@mcp.tool()
+def search_scalars(value: str, max_results: int = 100) -> list:
+    """
+    Find instructions using a specific scalar (immediate) operand value.
+    Useful for tracking constants: magic numbers, sizes, XOR keys, hashes.
+
+    Args:
+        value: Scalar value, decimal or hex with 0x prefix (e.g. "0x1000", "4096")
+        max_results: Maximum matches to return (default: 100)
+
+    Returns:
+        Matching addresses with instruction text and containing function.
+    """
+    return safe_get("search_scalars", {"value": value, "max_results": max_results})
+
 
 def main():
     parser = argparse.ArgumentParser(description="MCP server for Ghidra")

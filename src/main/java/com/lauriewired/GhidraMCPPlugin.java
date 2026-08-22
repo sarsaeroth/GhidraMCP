@@ -510,6 +510,31 @@ public class GhidraMCPPlugin extends Plugin {
             sendResponse(exchange, redoChanges(parseIntOrDefault(params.get("steps"), 1)));
         });
 
+        // ── Deep search: decompiled text, disassembly, scalars ───────────
+        server.createContext("/search_decompiled", exchange -> {
+            Map<String, String> qparams = parseQueryParams(exchange);
+            String pattern = qparams.get("pattern");
+            int maxFunctions = parseIntOrDefault(qparams.get("max_functions"), 200);
+            int maxResults = parseIntOrDefault(qparams.get("max_results"), 50);
+            boolean caseSensitive = "true".equalsIgnoreCase(qparams.get("case_sensitive"));
+            sendResponse(exchange, searchDecompiled(pattern, maxFunctions, maxResults, caseSensitive));
+        });
+
+        server.createContext("/search_instructions", exchange -> {
+            Map<String, String> qparams = parseQueryParams(exchange);
+            String pattern = qparams.get("pattern");
+            int maxResults = parseIntOrDefault(qparams.get("max_results"), 100);
+            boolean caseSensitive = "true".equalsIgnoreCase(qparams.get("case_sensitive"));
+            sendResponse(exchange, searchInstructions(pattern, maxResults, caseSensitive));
+        });
+
+        server.createContext("/search_scalars", exchange -> {
+            Map<String, String> qparams = parseQueryParams(exchange);
+            String value = qparams.get("value");
+            int maxResults = parseIntOrDefault(qparams.get("max_results"), 100);
+            sendResponse(exchange, searchScalars(value, maxResults));
+        });
+
         server.setExecutor(null);
         new Thread(() -> {
             try {
@@ -2789,6 +2814,124 @@ public class GhidraMCPPlugin extends Plugin {
             return "Failed on Swing thread: " + e.getMessage();
         }
         return result.toString().trim();
+    }
+
+    // Deep search: reaches past function names into code and operands
+
+    private String searchDecompiled(String pattern, int maxFunctions, int maxResults,
+                                    boolean caseSensitive) {
+        Program program = getCurrentProgram();
+        if (program == null) return "No program loaded";
+        if (pattern == null || pattern.isEmpty()) return "pattern is required";
+
+        java.util.regex.Pattern regex;
+        try {
+            regex = caseSensitive
+                ? java.util.regex.Pattern.compile(pattern)
+                : java.util.regex.Pattern.compile(pattern, java.util.regex.Pattern.CASE_INSENSITIVE);
+        } catch (Exception e) {
+            return "Invalid pattern: " + e.getMessage();
+        }
+
+        DecompInterface decomp = new DecompInterface();
+        decomp.openProgram(program);
+
+        List<String> results = new ArrayList<>();
+        int decompiled = 0;
+        try {
+            for (Function func : program.getFunctionManager().getFunctions(true)) {
+                if (decompiled >= maxFunctions || results.size() >= maxResults) break;
+                decompiled++;
+                try {
+                    DecompileResults dr = decomp.decompileFunction(func, 30, new ConsoleTaskMonitor());
+                    if (dr == null || !dr.decompileCompleted()) continue;
+                    String code = dr.getDecompiledFunction().getC();
+                    for (String line : code.split("\n")) {
+                        if (regex.matcher(line).find()) {
+                            results.add(String.format("%s @ %s: %s",
+                                func.getName(), func.getEntryPoint(), line.trim()));
+                            if (results.size() >= maxResults) break;
+                        }
+                    }
+                } catch (Exception e) {
+                    // skip functions that fail to decompile
+                }
+            }
+        } finally {
+            decomp.dispose();
+        }
+
+        if (results.isEmpty()) {
+            return String.format("No matches for '%s' in %d decompiled function(s)", pattern, decompiled);
+        }
+        results.add(0, String.format("%d match(es) across %d decompiled function(s):",
+            results.size(), decompiled));
+        return String.join("\n", results);
+    }
+
+    private String searchInstructions(String pattern, int maxResults, boolean caseSensitive) {
+        Program program = getCurrentProgram();
+        if (program == null) return "No program loaded";
+        if (pattern == null || pattern.isEmpty()) return "pattern is required";
+
+        java.util.regex.Pattern regex;
+        try {
+            regex = caseSensitive
+                ? java.util.regex.Pattern.compile(pattern)
+                : java.util.regex.Pattern.compile(pattern, java.util.regex.Pattern.CASE_INSENSITIVE);
+        } catch (Exception e) {
+            return "Invalid pattern: " + e.getMessage();
+        }
+
+        List<String> results = new ArrayList<>();
+        for (Instruction instr : program.getListing().getInstructions(true)) {
+            if (results.size() >= maxResults) break;
+            String text = instr.toString();
+            if (regex.matcher(text).find()) {
+                Function func = program.getFunctionManager().getFunctionContaining(instr.getAddress());
+                results.add(String.format("%s: %s%s", instr.getAddress(), text,
+                    func != null ? "  [" + func.getName() + "]" : ""));
+            }
+        }
+
+        if (results.isEmpty()) return "No instructions matching '" + pattern + "'";
+        results.add(0, String.format("%d matching instruction(s):", results.size()));
+        return String.join("\n", results);
+    }
+
+    private String searchScalars(String valueStr, int maxResults) {
+        Program program = getCurrentProgram();
+        if (program == null) return "No program loaded";
+        if (valueStr == null || valueStr.isEmpty()) return "value is required";
+
+        long target;
+        try {
+            String cleaned = valueStr.trim();
+            target = cleaned.toLowerCase().startsWith("0x")
+                ? Long.parseLong(cleaned.substring(2), 16)
+                : Long.parseLong(cleaned);
+        } catch (NumberFormatException e) {
+            return "Invalid value: " + valueStr;
+        }
+
+        List<String> results = new ArrayList<>();
+        for (Instruction instr : program.getListing().getInstructions(true)) {
+            if (results.size() >= maxResults) break;
+            for (int i = 0; i < instr.getNumOperands(); i++) {
+                ghidra.program.model.scalar.Scalar scalar = instr.getScalar(i);
+                if (scalar != null && scalar.getUnsignedValue() == target) {
+                    Function func = program.getFunctionManager().getFunctionContaining(instr.getAddress());
+                    results.add(String.format("%s: %s  (operand %d)%s",
+                        instr.getAddress(), instr.toString(), i,
+                        func != null ? "  [" + func.getName() + "]" : ""));
+                    break;
+                }
+            }
+        }
+
+        if (results.isEmpty()) return String.format("No instructions using scalar %s", valueStr);
+        results.add(0, String.format("%d instruction(s) using %s:", results.size(), valueStr));
+        return String.join("\n", results);
     }
 
     @Override
