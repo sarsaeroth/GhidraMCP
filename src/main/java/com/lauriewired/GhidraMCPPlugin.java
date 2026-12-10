@@ -61,6 +61,7 @@ import ghidra.program.model.data.StructureDataType;
 import ghidra.program.model.data.EnumDataType;
 import ghidra.program.model.data.CategoryPath;
 import ghidra.program.model.data.Category;
+import ghidra.app.plugin.core.analysis.AutoAnalysisManager;
 
 @PluginInfo(
     status = PluginStatus.RELEASED,
@@ -431,6 +432,122 @@ public class GhidraMCPPlugin extends Plugin {
             String name = qparams.get("name");
             int depth = parseIntOrDefault(qparams.get("depth"), 1);
             sendResponse(exchange, getCallees(name, depth));
+        });
+
+        // ── Patch / binary editing ───────────────────────────────────────
+        server.createContext("/patch_bytes", exchange -> {
+            Map<String, String> params = parsePostParams(exchange);
+            String address = params.get("address");
+            String hexBytes = params.get("bytes");
+            sendResponse(exchange, patchBytes(address, hexBytes));
+        });
+
+        server.createContext("/read_bytes", exchange -> {
+            Map<String, String> qparams = parseQueryParams(exchange);
+            String address = qparams.get("address");
+            int length = parseIntOrDefault(qparams.get("length"), 16);
+            sendResponse(exchange, readBytes(address, length));
+        });
+
+        server.createContext("/assemble", exchange -> {
+            Map<String, String> params = parsePostParams(exchange);
+            String address = params.get("address");
+            String instruction = params.get("instruction");
+            sendResponse(exchange, assembleInstruction(address, instruction));
+        });
+
+        // ── Reanalysis ───────────────────────────────────────────────────
+        server.createContext("/reanalyze", exchange -> {
+            Map<String, String> qparams = parseQueryParams(exchange);
+            String startAddr = qparams.get("start");
+            String endAddr = qparams.get("end");
+            sendResponse(exchange, triggerReanalysis(startAddr, endAddr));
+        });
+
+        server.createContext("/analysis_status", exchange -> {
+            sendResponse(exchange, getAnalysisStatus());
+        });
+
+        // ── Symbol / function creation ───────────────────────────────────
+        server.createContext("/create_function", exchange -> {
+            Map<String, String> params = parsePostParams(exchange);
+            sendResponse(exchange, createFunctionAt(params.get("address"), params.get("name")));
+        });
+
+        server.createContext("/delete_function", exchange -> {
+            Map<String, String> params = parsePostParams(exchange);
+            sendResponse(exchange, deleteFunctionAt(params.get("address")));
+        });
+
+        server.createContext("/create_label", exchange -> {
+            Map<String, String> params = parsePostParams(exchange);
+            sendResponse(exchange, createLabelAt(params.get("address"), params.get("name")));
+        });
+
+        server.createContext("/undefine", exchange -> {
+            Map<String, String> params = parsePostParams(exchange);
+            int length = parseIntOrDefault(params.get("length"), 1);
+            sendResponse(exchange, undefineRange(params.get("address"), length));
+        });
+
+        server.createContext("/disassemble_at", exchange -> {
+            Map<String, String> params = parsePostParams(exchange);
+            sendResponse(exchange, disassembleAt(params.get("address")));
+        });
+
+        // ── Persistence / undo ───────────────────────────────────────────
+        server.createContext("/save_program", exchange -> {
+            sendResponse(exchange, saveProgram());
+        });
+
+        server.createContext("/undo", exchange -> {
+            Map<String, String> params = parsePostParams(exchange);
+            sendResponse(exchange, undoChanges(parseIntOrDefault(params.get("steps"), 1)));
+        });
+
+        server.createContext("/redo", exchange -> {
+            Map<String, String> params = parsePostParams(exchange);
+            sendResponse(exchange, redoChanges(parseIntOrDefault(params.get("steps"), 1)));
+        });
+
+        // ── Deep search: decompiled text, disassembly, scalars ───────────
+        server.createContext("/search_decompiled", exchange -> {
+            Map<String, String> qparams = parseQueryParams(exchange);
+            String pattern = qparams.get("pattern");
+            int maxFunctions = parseIntOrDefault(qparams.get("max_functions"), 200);
+            int maxResults = parseIntOrDefault(qparams.get("max_results"), 50);
+            boolean caseSensitive = "true".equalsIgnoreCase(qparams.get("case_sensitive"));
+            sendResponse(exchange, searchDecompiled(pattern, maxFunctions, maxResults, caseSensitive));
+        });
+
+        server.createContext("/search_instructions", exchange -> {
+            Map<String, String> qparams = parseQueryParams(exchange);
+            String pattern = qparams.get("pattern");
+            int maxResults = parseIntOrDefault(qparams.get("max_results"), 100);
+            boolean caseSensitive = "true".equalsIgnoreCase(qparams.get("case_sensitive"));
+            sendResponse(exchange, searchInstructions(pattern, maxResults, caseSensitive));
+        });
+
+        server.createContext("/search_scalars", exchange -> {
+            Map<String, String> qparams = parseQueryParams(exchange);
+            String value = qparams.get("value");
+            int maxResults = parseIntOrDefault(qparams.get("max_results"), 100);
+            sendResponse(exchange, searchScalars(value, maxResults));
+        });
+
+        // ── Program selection ────────────────────────────────────────────
+        server.createContext("/list_open_programs", exchange -> {
+            sendResponse(exchange, listOpenPrograms());
+        });
+
+        server.createContext("/select_program", exchange -> {
+            Map<String, String> params = parsePostParams(exchange);
+            sendResponse(exchange, selectProgram(params.get("name")));
+        });
+
+        server.createContext("/open_program", exchange -> {
+            Map<String, String> params = parsePostParams(exchange);
+            sendResponse(exchange, openProgram(params.get("path")));
         });
 
         server.setExecutor(null);
@@ -2206,6 +2323,721 @@ public class GhidraMCPPlugin extends Plugin {
             if (f.getName().equals(name)) return f;
         }
         return null;
+    }
+
+    // ----------------------------------------------------------------------------------
+    // Patch / binary editing
+    // ----------------------------------------------------------------------------------
+
+    private String patchBytes(String addressStr, String hexBytes) {
+        Program program = getCurrentProgram();
+        if (program == null) return "No program loaded";
+        if (addressStr == null || hexBytes == null) return "address and bytes are required";
+
+        AtomicBoolean success = new AtomicBoolean(false);
+        StringBuilder result = new StringBuilder();
+
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                int tx = program.startTransaction("Patch bytes at " + addressStr);
+                try {
+                    Address addr = program.getAddressFactory().getAddress(addressStr);
+                    String cleaned = hexBytes.replaceAll("\\s+", "");
+                    if (cleaned.length() % 2 != 0) {
+                        result.append("Error: odd number of hex characters");
+                        return;
+                    }
+                    byte[] bytes = new byte[cleaned.length() / 2];
+                    for (int i = 0; i < bytes.length; i++) {
+                        bytes[i] = (byte) Integer.parseInt(cleaned.substring(i * 2, i * 2 + 2), 16);
+                    }
+
+                    // Read original bytes for display
+                    byte[] original = new byte[bytes.length];
+                    program.getMemory().getBytes(addr, original);
+
+                    program.getMemory().setBytes(addr, bytes);
+
+                    StringBuilder origHex = new StringBuilder();
+                    StringBuilder newHex = new StringBuilder();
+                    for (int i = 0; i < bytes.length; i++) {
+                        origHex.append(String.format("%02X ", original[i] & 0xFF));
+                        newHex.append(String.format("%02X ", bytes[i] & 0xFF));
+                    }
+                    result.append(String.format("Patched %d byte(s) at %s\nOriginal: %s\nNew:      %s",
+                        bytes.length, addr, origHex.toString().trim(), newHex.toString().trim()));
+                    success.set(true);
+                } catch (Exception e) {
+                    result.append("Error patching bytes: ").append(e.getMessage());
+                    Msg.error(this, "Error patching bytes", e);
+                } finally {
+                    program.endTransaction(tx, success.get());
+                }
+            });
+        } catch (InterruptedException | InvocationTargetException e) {
+            return "Failed on Swing thread: " + e.getMessage();
+        }
+        return result.toString();
+    }
+
+    private String readBytes(String addressStr, int length) {
+        Program program = getCurrentProgram();
+        if (program == null) return "No program loaded";
+        if (addressStr == null) return "Address is required";
+        if (length <= 0 || length > 4096) return "Length must be between 1 and 4096";
+
+        try {
+            Address addr = program.getAddressFactory().getAddress(addressStr);
+            byte[] bytes = new byte[length];
+            int read = program.getMemory().getBytes(addr, bytes);
+
+            StringBuilder hexLine = new StringBuilder();
+            StringBuilder asciiLine = new StringBuilder();
+            StringBuilder result = new StringBuilder();
+            result.append(String.format("Reading %d bytes at %s:\n\n", read, addr));
+
+            for (int i = 0; i < read; i++) {
+                if (i > 0 && i % 16 == 0) {
+                    result.append(String.format("  %s  |%s|\n", hexLine, asciiLine));
+                    hexLine.setLength(0);
+                    asciiLine.setLength(0);
+                }
+                if (i % 16 == 0) {
+                    result.append(String.format("%s: ", addr.add(i)));
+                }
+                hexLine.append(String.format("%02X ", bytes[i] & 0xFF));
+                char c = (char)(bytes[i] & 0xFF);
+                char display;
+                if (c >= 32 && c < 127) {
+                    display = c;
+                } else {
+                    display = '.';
+                }
+                asciiLine.append(display);
+            }
+            // flush last line; pad hex to 48 chars (16 * 3)
+            if (hexLine.length() > 0) {
+                while (hexLine.length() < 48) {
+                    hexLine.append(' ');
+                }
+                result.append(String.format("  %s  |%s|\n", hexLine, asciiLine));
+            }
+
+            return result.toString();
+        } catch (Exception e) {
+            return "Error reading bytes: " + e.getMessage();
+        }
+    }
+
+    private String assembleInstruction(String addressStr, String instruction) {
+        Program program = getCurrentProgram();
+        if (program == null) return "No program loaded";
+        if (addressStr == null || instruction == null) return "address and instruction are required";
+
+        AtomicBoolean success = new AtomicBoolean(false);
+        StringBuilder result = new StringBuilder();
+
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                int tx = program.startTransaction("Assemble instruction at " + addressStr);
+                try {
+                    Address addr = program.getAddressFactory().getAddress(addressStr);
+                    ghidra.app.plugin.assembler.Assembler assembler =
+                        ghidra.app.plugin.assembler.Assemblers.getAssembler(program);
+
+                    byte[] assembled = assembler.assembleLine(addr, instruction);
+                    if (assembled == null || assembled.length == 0) {
+                        result.append("Error: assembler returned no bytes for: ").append(instruction);
+                        return;
+                    }
+
+                    // capture old instruction for display
+                    Instruction oldInstr = program.getListing().getInstructionAt(addr);
+                    String oldMnemonic;
+                    if (oldInstr != null) {
+                        oldMnemonic = oldInstr.toString();
+                    } else {
+                        oldMnemonic = "(no instruction)";
+                    }
+
+                    program.getMemory().setBytes(addr, assembled);
+
+                    // clear and re-disassemble at the patch site
+                    program.getListing().clearCodeUnits(addr, addr.add(assembled.length - 1), false);
+                    ghidra.app.cmd.disassemble.DisassembleCommand cmd =
+                        new ghidra.app.cmd.disassemble.DisassembleCommand(addr, null, true);
+                    cmd.applyTo(program, new ConsoleTaskMonitor());
+
+                    StringBuilder hexStr = new StringBuilder();
+                    for (byte b : assembled) {
+                        hexStr.append(String.format("%02X ", b & 0xFF));
+                    }
+
+                    result.append(String.format("Assembled at %s:\n  Old: %s\n  New: %s\n  Bytes: %s",
+                        addr, oldMnemonic, instruction, hexStr.toString().trim()));
+                    success.set(true);
+                } catch (Exception e) {
+                    result.append("Error assembling: ").append(e.getMessage());
+                    Msg.error(this, "Error assembling instruction", e);
+                } finally {
+                    program.endTransaction(tx, success.get());
+                }
+            });
+        } catch (InterruptedException | InvocationTargetException e) {
+            return "Failed on Swing thread: " + e.getMessage();
+        }
+        return result.toString();
+    }
+
+    // ----------------------------------------------------------------------------------
+    // Reanalysis
+    // ----------------------------------------------------------------------------------
+
+    private String triggerReanalysis(String startAddrStr, String endAddrStr) {
+        Program program = getCurrentProgram();
+        if (program == null) return "No program loaded";
+
+        try {
+            AutoAnalysisManager mgr = AutoAnalysisManager.getAnalysisManager(program);
+
+            if (startAddrStr != null && !startAddrStr.isEmpty() &&
+                endAddrStr != null && !endAddrStr.isEmpty()) {
+                Address start = program.getAddressFactory().getAddress(startAddrStr);
+                Address end = program.getAddressFactory().getAddress(endAddrStr);
+                ghidra.program.model.address.AddressSet addrSet =
+                    new ghidra.program.model.address.AddressSet(start, end);
+                mgr.reAnalyzeAll(addrSet);
+                return String.format("Reanalysis triggered for range %s - %s", start, end);
+            } else {
+                mgr.reAnalyzeAll(program.getMemory());
+                return "Full reanalysis triggered for entire program";
+            }
+        } catch (Exception e) {
+            return "Error triggering reanalysis: " + e.getMessage();
+        }
+    }
+
+    private String getAnalysisStatus() {
+        Program program = getCurrentProgram();
+        if (program == null) return "No program loaded";
+
+        try {
+            AutoAnalysisManager mgr = AutoAnalysisManager.getAnalysisManager(program);
+            boolean analyzing = mgr.isAnalyzing();
+
+            String analyzingStr;
+            if (analyzing) {
+                analyzingStr = "YES (in progress)";
+            } else {
+                analyzingStr = "NO (idle)";
+            }
+
+            StringBuilder sb = new StringBuilder();
+            sb.append("Program: ").append(program.getName()).append("\n");
+            sb.append("Analyzing: ").append(analyzingStr).append("\n");
+            sb.append("Functions: ").append(program.getFunctionManager().getFunctionCount()).append("\n");
+            sb.append("Symbols: ").append(program.getSymbolTable().getNumSymbols()).append("\n");
+
+            long totalBytes = 0;
+            int blocks = 0;
+            for (MemoryBlock block : program.getMemory().getBlocks()) {
+                totalBytes += block.getSize();
+                blocks++;
+            }
+            sb.append("Memory blocks: ").append(blocks).append("\n");
+            sb.append("Total memory: ").append(totalBytes).append(" bytes\n");
+
+            return sb.toString();
+        } catch (Exception e) {
+            return "Error getting analysis status: " + e.getMessage();
+        }
+    }
+
+    // Symbol and function creation: recover from missed or wrong analysis
+
+    private String createFunctionAt(String addressStr, String name) {
+        Program program = getCurrentProgram();
+        if (program == null) return "No program loaded";
+        if (addressStr == null || addressStr.isEmpty()) return "address is required";
+
+        AtomicBoolean success = new AtomicBoolean(false);
+        StringBuilder result = new StringBuilder();
+
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                int tx = program.startTransaction("Create function at " + addressStr);
+                try {
+                    Address addr = program.getAddressFactory().getAddress(addressStr);
+                    Function existing = program.getFunctionManager().getFunctionAt(addr);
+                    if (existing != null) {
+                        result.append("Function already exists at ").append(addr)
+                              .append(": ").append(existing.getName());
+                        return;
+                    }
+
+                    ghidra.app.cmd.function.CreateFunctionCmd cmd =
+                        new ghidra.app.cmd.function.CreateFunctionCmd(name, addr, null,
+                            SourceType.USER_DEFINED);
+                    if (cmd.applyTo(program)) {
+                        Function created = program.getFunctionManager().getFunctionAt(addr);
+                        result.append("Created function ")
+                              .append(created != null ? created.getName() : "(unknown)")
+                              .append(" at ").append(addr);
+                        success.set(true);
+                    } else {
+                        result.append("Failed to create function: ").append(cmd.getStatusMsg());
+                    }
+                } catch (Exception e) {
+                    result.append("Error creating function: ").append(e.getMessage());
+                    Msg.error(this, "Error creating function", e);
+                } finally {
+                    program.endTransaction(tx, success.get());
+                }
+            });
+        } catch (InterruptedException | InvocationTargetException e) {
+            return "Failed on Swing thread: " + e.getMessage();
+        }
+        return result.toString();
+    }
+
+    private String deleteFunctionAt(String addressStr) {
+        Program program = getCurrentProgram();
+        if (program == null) return "No program loaded";
+        if (addressStr == null || addressStr.isEmpty()) return "address is required";
+
+        AtomicBoolean success = new AtomicBoolean(false);
+        StringBuilder result = new StringBuilder();
+
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                int tx = program.startTransaction("Delete function at " + addressStr);
+                try {
+                    Address addr = program.getAddressFactory().getAddress(addressStr);
+                    Function func = program.getFunctionManager().getFunctionAt(addr);
+                    if (func == null) {
+                        result.append("No function at ").append(addr);
+                        return;
+                    }
+                    String funcName = func.getName();
+                    ghidra.app.cmd.function.DeleteFunctionCmd cmd =
+                        new ghidra.app.cmd.function.DeleteFunctionCmd(addr);
+                    if (cmd.applyTo(program)) {
+                        result.append("Deleted function ").append(funcName).append(" at ").append(addr);
+                        success.set(true);
+                    } else {
+                        result.append("Failed to delete function: ").append(cmd.getStatusMsg());
+                    }
+                } catch (Exception e) {
+                    result.append("Error deleting function: ").append(e.getMessage());
+                    Msg.error(this, "Error deleting function", e);
+                } finally {
+                    program.endTransaction(tx, success.get());
+                }
+            });
+        } catch (InterruptedException | InvocationTargetException e) {
+            return "Failed on Swing thread: " + e.getMessage();
+        }
+        return result.toString();
+    }
+
+    private String createLabelAt(String addressStr, String name) {
+        Program program = getCurrentProgram();
+        if (program == null) return "No program loaded";
+        if (addressStr == null || addressStr.isEmpty()) return "address is required";
+        if (name == null || name.isEmpty()) return "name is required";
+
+        AtomicBoolean success = new AtomicBoolean(false);
+        StringBuilder result = new StringBuilder();
+
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                int tx = program.startTransaction("Create label " + name);
+                try {
+                    Address addr = program.getAddressFactory().getAddress(addressStr);
+                    program.getSymbolTable().createLabel(addr, name, SourceType.USER_DEFINED);
+                    result.append("Created label ").append(name).append(" at ").append(addr);
+                    success.set(true);
+                } catch (Exception e) {
+                    result.append("Error creating label: ").append(e.getMessage());
+                    Msg.error(this, "Error creating label", e);
+                } finally {
+                    program.endTransaction(tx, success.get());
+                }
+            });
+        } catch (InterruptedException | InvocationTargetException e) {
+            return "Failed on Swing thread: " + e.getMessage();
+        }
+        return result.toString();
+    }
+
+    private String undefineRange(String addressStr, int length) {
+        Program program = getCurrentProgram();
+        if (program == null) return "No program loaded";
+        if (addressStr == null || addressStr.isEmpty()) return "address is required";
+        if (length < 1) return "length must be at least 1";
+
+        AtomicBoolean success = new AtomicBoolean(false);
+        StringBuilder result = new StringBuilder();
+
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                int tx = program.startTransaction("Undefine at " + addressStr);
+                try {
+                    Address start = program.getAddressFactory().getAddress(addressStr);
+                    Address end = start.add(length - 1);
+                    program.getListing().clearCodeUnits(start, end, false);
+                    result.append(String.format("Cleared %d byte(s) from %s to %s", length, start, end));
+                    success.set(true);
+                } catch (Exception e) {
+                    result.append("Error undefining range: ").append(e.getMessage());
+                    Msg.error(this, "Error undefining range", e);
+                } finally {
+                    program.endTransaction(tx, success.get());
+                }
+            });
+        } catch (InterruptedException | InvocationTargetException e) {
+            return "Failed on Swing thread: " + e.getMessage();
+        }
+        return result.toString();
+    }
+
+    private String disassembleAt(String addressStr) {
+        Program program = getCurrentProgram();
+        if (program == null) return "No program loaded";
+        if (addressStr == null || addressStr.isEmpty()) return "address is required";
+
+        AtomicBoolean success = new AtomicBoolean(false);
+        StringBuilder result = new StringBuilder();
+
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                int tx = program.startTransaction("Disassemble at " + addressStr);
+                try {
+                    Address addr = program.getAddressFactory().getAddress(addressStr);
+                    ghidra.app.cmd.disassemble.DisassembleCommand cmd =
+                        new ghidra.app.cmd.disassemble.DisassembleCommand(addr, null, true);
+                    if (cmd.applyTo(program, TaskMonitor.DUMMY)) {
+                        long count = cmd.getDisassembledAddressSet() != null
+                            ? cmd.getDisassembledAddressSet().getNumAddresses() : 0;
+                        result.append(String.format("Disassembled %d byte(s) starting at %s", count, addr));
+                        success.set(true);
+                    } else {
+                        result.append("Disassembly failed: ").append(cmd.getStatusMsg());
+                    }
+                } catch (Exception e) {
+                    result.append("Error disassembling: ").append(e.getMessage());
+                    Msg.error(this, "Error disassembling", e);
+                } finally {
+                    program.endTransaction(tx, success.get());
+                }
+            });
+        } catch (InterruptedException | InvocationTargetException e) {
+            return "Failed on Swing thread: " + e.getMessage();
+        }
+        return result.toString();
+    }
+
+    // Persistence: without saveProgram() every edit is lost when Ghidra exits
+
+    private String saveProgram() {
+        Program program = getCurrentProgram();
+        if (program == null) return "No program loaded";
+
+        StringBuilder result = new StringBuilder();
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                try {
+                    ghidra.framework.model.DomainFile df = program.getDomainFile();
+                    if (df == null) {
+                        result.append("Program has no associated project file");
+                        return;
+                    }
+                    if (!program.isChanged()) {
+                        result.append("No unsaved changes in ").append(program.getName());
+                        return;
+                    }
+                    df.save(TaskMonitor.DUMMY);
+                    result.append("Saved ").append(program.getName()).append(" to ").append(df.getPathname());
+                } catch (Exception e) {
+                    result.append("Error saving program: ").append(e.getMessage());
+                    Msg.error(this, "Error saving program", e);
+                }
+            });
+        } catch (InterruptedException | InvocationTargetException e) {
+            return "Failed on Swing thread: " + e.getMessage();
+        }
+        return result.toString();
+    }
+
+    private String undoChanges(int steps) {
+        Program program = getCurrentProgram();
+        if (program == null) return "No program loaded";
+        if (steps < 1) return "steps must be at least 1";
+
+        StringBuilder result = new StringBuilder();
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                try {
+                    int done = 0;
+                    for (int i = 0; i < steps; i++) {
+                        if (!program.canUndo()) break;
+                        String name = program.getUndoName();
+                        program.undo();
+                        result.append("Undid: ").append(name).append("\n");
+                        done++;
+                    }
+                    if (done == 0) {
+                        result.append("Nothing to undo");
+                    }
+                } catch (Exception e) {
+                    result.append("Error undoing: ").append(e.getMessage());
+                    Msg.error(this, "Error undoing", e);
+                }
+            });
+        } catch (InterruptedException | InvocationTargetException e) {
+            return "Failed on Swing thread: " + e.getMessage();
+        }
+        return result.toString().trim();
+    }
+
+    private String redoChanges(int steps) {
+        Program program = getCurrentProgram();
+        if (program == null) return "No program loaded";
+        if (steps < 1) return "steps must be at least 1";
+
+        StringBuilder result = new StringBuilder();
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                try {
+                    int done = 0;
+                    for (int i = 0; i < steps; i++) {
+                        if (!program.canRedo()) break;
+                        String name = program.getRedoName();
+                        program.redo();
+                        result.append("Redid: ").append(name).append("\n");
+                        done++;
+                    }
+                    if (done == 0) {
+                        result.append("Nothing to redo");
+                    }
+                } catch (Exception e) {
+                    result.append("Error redoing: ").append(e.getMessage());
+                    Msg.error(this, "Error redoing", e);
+                }
+            });
+        } catch (InterruptedException | InvocationTargetException e) {
+            return "Failed on Swing thread: " + e.getMessage();
+        }
+        return result.toString().trim();
+    }
+
+    // Deep search: reaches past function names into code and operands
+
+    private String searchDecompiled(String pattern, int maxFunctions, int maxResults,
+                                    boolean caseSensitive) {
+        Program program = getCurrentProgram();
+        if (program == null) return "No program loaded";
+        if (pattern == null || pattern.isEmpty()) return "pattern is required";
+
+        java.util.regex.Pattern regex;
+        try {
+            regex = caseSensitive
+                ? java.util.regex.Pattern.compile(pattern)
+                : java.util.regex.Pattern.compile(pattern, java.util.regex.Pattern.CASE_INSENSITIVE);
+        } catch (Exception e) {
+            return "Invalid pattern: " + e.getMessage();
+        }
+
+        DecompInterface decomp = new DecompInterface();
+        decomp.openProgram(program);
+
+        List<String> results = new ArrayList<>();
+        int decompiled = 0;
+        try {
+            for (Function func : program.getFunctionManager().getFunctions(true)) {
+                if (decompiled >= maxFunctions || results.size() >= maxResults) break;
+                decompiled++;
+                try {
+                    DecompileResults dr = decomp.decompileFunction(func, 30, new ConsoleTaskMonitor());
+                    if (dr == null || !dr.decompileCompleted()) continue;
+                    String code = dr.getDecompiledFunction().getC();
+                    for (String line : code.split("\n")) {
+                        if (regex.matcher(line).find()) {
+                            results.add(String.format("%s @ %s: %s",
+                                func.getName(), func.getEntryPoint(), line.trim()));
+                            if (results.size() >= maxResults) break;
+                        }
+                    }
+                } catch (Exception e) {
+                    // skip functions that fail to decompile
+                }
+            }
+        } finally {
+            decomp.dispose();
+        }
+
+        if (results.isEmpty()) {
+            return String.format("No matches for '%s' in %d decompiled function(s)", pattern, decompiled);
+        }
+        results.add(0, String.format("%d match(es) across %d decompiled function(s):",
+            results.size(), decompiled));
+        return String.join("\n", results);
+    }
+
+    private String searchInstructions(String pattern, int maxResults, boolean caseSensitive) {
+        Program program = getCurrentProgram();
+        if (program == null) return "No program loaded";
+        if (pattern == null || pattern.isEmpty()) return "pattern is required";
+
+        java.util.regex.Pattern regex;
+        try {
+            regex = caseSensitive
+                ? java.util.regex.Pattern.compile(pattern)
+                : java.util.regex.Pattern.compile(pattern, java.util.regex.Pattern.CASE_INSENSITIVE);
+        } catch (Exception e) {
+            return "Invalid pattern: " + e.getMessage();
+        }
+
+        List<String> results = new ArrayList<>();
+        for (Instruction instr : program.getListing().getInstructions(true)) {
+            if (results.size() >= maxResults) break;
+            String text = instr.toString();
+            if (regex.matcher(text).find()) {
+                Function func = program.getFunctionManager().getFunctionContaining(instr.getAddress());
+                results.add(String.format("%s: %s%s", instr.getAddress(), text,
+                    func != null ? "  [" + func.getName() + "]" : ""));
+            }
+        }
+
+        if (results.isEmpty()) return "No instructions matching '" + pattern + "'";
+        results.add(0, String.format("%d matching instruction(s):", results.size()));
+        return String.join("\n", results);
+    }
+
+    private String searchScalars(String valueStr, int maxResults) {
+        Program program = getCurrentProgram();
+        if (program == null) return "No program loaded";
+        if (valueStr == null || valueStr.isEmpty()) return "value is required";
+
+        long target;
+        try {
+            String cleaned = valueStr.trim();
+            target = cleaned.toLowerCase().startsWith("0x")
+                ? Long.parseLong(cleaned.substring(2), 16)
+                : Long.parseLong(cleaned);
+        } catch (NumberFormatException e) {
+            return "Invalid value: " + valueStr;
+        }
+
+        List<String> results = new ArrayList<>();
+        for (Instruction instr : program.getListing().getInstructions(true)) {
+            if (results.size() >= maxResults) break;
+            for (int i = 0; i < instr.getNumOperands(); i++) {
+                ghidra.program.model.scalar.Scalar scalar = instr.getScalar(i);
+                if (scalar != null && scalar.getUnsignedValue() == target) {
+                    Function func = program.getFunctionManager().getFunctionContaining(instr.getAddress());
+                    results.add(String.format("%s: %s  (operand %d)%s",
+                        instr.getAddress(), instr.toString(), i,
+                        func != null ? "  [" + func.getName() + "]" : ""));
+                    break;
+                }
+            }
+        }
+
+        if (results.isEmpty()) return String.format("No instructions using scalar %s", valueStr);
+        results.add(0, String.format("%d instruction(s) using %s:", results.size(), valueStr));
+        return String.join("\n", results);
+    }
+
+    // Program selection: every endpoint acts on ProgramManager's current program
+
+    private String listOpenPrograms() {
+        ProgramManager pm = tool.getService(ProgramManager.class);
+        if (pm == null) return "ProgramManager service not available";
+
+        Program[] open = pm.getAllOpenPrograms();
+        if (open == null || open.length == 0) return "No programs open";
+
+        Program current = pm.getCurrentProgram();
+        List<String> lines = new ArrayList<>();
+        for (Program p : open) {
+            ghidra.framework.model.DomainFile df = p.getDomainFile();
+            lines.add(String.format("%s%s%s",
+                p == current ? "* " : "  ",
+                p.getName(),
+                df != null ? "  (" + df.getPathname() + ")" : ""));
+        }
+        lines.add(0, "Open programs (* = active):");
+        return String.join("\n", lines);
+    }
+
+    private String selectProgram(String name) {
+        if (name == null || name.isEmpty()) return "name is required";
+        ProgramManager pm = tool.getService(ProgramManager.class);
+        if (pm == null) return "ProgramManager service not available";
+
+        Program[] open = pm.getAllOpenPrograms();
+        if (open == null || open.length == 0) return "No programs open";
+
+        Program match = null;
+        for (Program p : open) {
+            ghidra.framework.model.DomainFile df = p.getDomainFile();
+            if (name.equals(p.getName()) || (df != null && name.equals(df.getPathname()))) {
+                match = p;
+                break;
+            }
+        }
+        if (match == null) return "No open program named " + name;
+
+        final Program target = match;
+        StringBuilder result = new StringBuilder();
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                pm.setCurrentProgram(target);
+                result.append("Active program is now ").append(target.getName());
+            });
+        } catch (InterruptedException | InvocationTargetException e) {
+            return "Failed on Swing thread: " + e.getMessage();
+        }
+        return result.toString();
+    }
+
+    private String openProgram(String path) {
+        if (path == null || path.isEmpty()) return "path is required";
+        ProgramManager pm = tool.getService(ProgramManager.class);
+        if (pm == null) return "ProgramManager service not available";
+
+        StringBuilder result = new StringBuilder();
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                try {
+                    ghidra.framework.model.Project project = tool.getProject();
+                    if (project == null) {
+                        result.append("No active project");
+                        return;
+                    }
+                    ghidra.framework.model.DomainFile df =
+                        project.getProjectData().getFile(path);
+                    if (df == null) {
+                        result.append("No file at project path ").append(path);
+                        return;
+                    }
+                    Program opened = pm.openProgram(df);
+                    if (opened == null) {
+                        result.append("Failed to open ").append(path);
+                        return;
+                    }
+                    pm.setCurrentProgram(opened);
+                    result.append("Opened and activated ").append(opened.getName());
+                } catch (Exception e) {
+                    result.append("Error opening program: ").append(e.getMessage());
+                    Msg.error(this, "Error opening program", e);
+                }
+            });
+        } catch (InterruptedException | InvocationTargetException e) {
+            return "Failed on Swing thread: " + e.getMessage();
+        }
+        return result.toString();
     }
 
     @Override

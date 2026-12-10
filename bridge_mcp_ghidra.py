@@ -15,6 +15,7 @@ import logging
 from urllib.parse import urljoin
 
 from mcp.server.fastmcp import FastMCP
+import tempfile
 
 DEFAULT_GHIDRA_SERVER = "http://127.0.0.1:8080/"
 
@@ -569,6 +570,400 @@ def get_callees(name: str, depth: int = 1) -> str:
     """
     return "\n".join(safe_get("get_callees", {"name": name, "depth": depth}))
 
+
+@mcp.tool()
+def run_script(project_name: str, program_name: str, script_body: str,
+               script_type: str = "java", project_dir: str = None,
+               timeout: int = 300) -> str:
+    """
+    Execute a Ghidra script against a program using the headless analyzer.
+    The script runs in a separate headless process with full Ghidra API access.
+
+    Args:
+        project_name: Name of the Ghidra project containing the program.
+        program_name: Name of the program/binary within the project.
+        script_body: The script source code to execute.
+        script_type: "java" or "python" (default: "java").
+        project_dir: Project directory (defaults to configured projects dir).
+        timeout: Execution timeout in seconds (default: 300).
+
+    Returns:
+        Script output (stdout/stderr).
+    """
+    if ghidra_path is None:
+        return "Error: --ghidra-path not set. Cannot run headless scripts."
+
+    headless = os.path.join(ghidra_path, "support", "analyzeHeadless")
+    if not os.path.isfile(headless):
+        return f"Error: analyzeHeadless not found at {headless}"
+
+    if project_dir is None:
+        if ghidra_projects_dir is not None:
+            project_dir = ghidra_projects_dir
+        else:
+            project_dir = os.path.join(os.path.expanduser("~"), "cerg", "projects")
+
+    if script_type == "java":
+        ext = ".java"
+    else:
+        ext = ".py"
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        script_file = os.path.join(tmpdir, "MCPScript" + ext)
+        with open(script_file, "w") as f:
+            f.write(script_body)
+
+        cmd = [
+            headless,
+            project_dir,
+            project_name,
+            "-process", program_name,
+            "-noanalysis",
+            "-readOnly",
+            "-scriptPath", tmpdir,
+            "-postScript", "MCPScript" + ext,
+        ]
+
+        try:
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            output = result.stdout
+            if result.stderr:
+                output += "\n--- stderr ---\n" + result.stderr[-2000:]
+
+            # Extract script output (lines after the script starts)
+            lines = output.splitlines()
+            script_output = []
+            capture = False
+            for line in lines:
+                if "MCPScript" in line or capture:
+                    capture = True
+                    script_output.append(line)
+
+            if script_output:
+                return "\n".join(script_output[-100:])
+            if output:
+                return output[-3000:]
+            return "(no output)"
+        except subprocess.TimeoutExpired:
+            return f"Error: Script timed out after {timeout}s"
+        except Exception as e:
+            return f"Error running script: {str(e)}"
+
+
+@mcp.tool()
+def list_scripts(script_dirs: str = None) -> str:
+    """
+    List available Ghidra scripts in the default script directories.
+
+    Args:
+        script_dirs: Comma-separated list of directories to search. Defaults to Ghidra's built-in script dirs.
+
+    Returns:
+        List of script files found.
+    """
+    if ghidra_path is None:
+        return "Error: --ghidra-path not set."
+
+    dirs = []
+    if script_dirs:
+        for d in script_dirs.split(","):
+            dirs.append(d.strip())
+    else:
+        # default Ghidra script directories
+        ghidra_scripts = os.path.join(ghidra_path, "Ghidra", "Features", "Base", "ghidra_scripts")
+        if os.path.isdir(ghidra_scripts):
+            dirs.append(ghidra_scripts)
+        home_scripts = os.path.join(os.path.expanduser("~"), "ghidra_scripts")
+        if os.path.isdir(home_scripts):
+            dirs.append(home_scripts)
+
+    if not dirs:
+        return "No script directories found."
+
+    results = []
+    for d in dirs:
+        if not os.path.isdir(d):
+            continue
+        for f in sorted(os.listdir(d)):
+            if f.endswith((".java", ".py")):
+                results.append(f"{d}/{f}")
+
+    if not results:
+        return "No scripts found."
+    return f"Found {len(results)} script(s):\n" + "\n".join(results[:200])
+
+
+@mcp.tool()
+def patch_bytes(address: str, hex_bytes: str) -> str:
+    """
+    Write hex bytes at a given address in program memory.
+
+    Args:
+        address: Target address (e.g. "0x00401000").
+        hex_bytes: Hex string of bytes to write (e.g. "90 90 90" or "CC").
+    """
+    return safe_post("patch_bytes", {"address": address, "bytes": hex_bytes})
+
+
+@mcp.tool()
+def read_bytes(address: str, length: int = 16) -> str:
+    """
+    Read bytes from program memory at a given address. Returns hex dump.
+
+    Args:
+        address: Start address (e.g. "0x00401000").
+        length: Number of bytes to read (default: 16, max: 4096).
+    """
+    return "\n".join(safe_get("read_bytes", {"address": address, "length": length}))
+
+
+@mcp.tool()
+def assemble(address: str, instruction: str) -> str:
+    """
+    Assemble an instruction and write it at the given address.
+    Replaces the existing instruction bytes.
+
+    Args:
+        address: Address to write the instruction at (e.g. "0x00401000").
+        instruction: Assembly instruction (e.g. "NOP", "MOV EAX, 0", "JMP 0x401050").
+    """
+    return safe_post("assemble", {"address": address, "instruction": instruction})
+
+
+@mcp.tool()
+def reanalyze(start: str = None, end: str = None) -> str:
+    """
+    Trigger Ghidra's auto-analysis on the current program.
+    Useful after patching bytes, defining new types, or creating functions.
+
+    Args:
+        start: Start address of range to reanalyze (omit for full program).
+        end: End address of range to reanalyze (omit for full program).
+    """
+    params = {}
+    if start:
+        params["start"] = start
+    if end:
+        params["end"] = end
+    return "\n".join(safe_get("reanalyze", params))
+
+
+@mcp.tool()
+def analysis_status() -> str:
+    """
+    Get the current analysis status of the program (analyzing, function count, etc.)
+    """
+    return "\n".join(safe_get("analysis_status"))
+
+
+@mcp.tool()
+def create_function(address: str, name: str = None) -> str:
+    """
+    Create a function at the given address. Use when analysis missed a function
+    (common in stripped, packed, or obfuscated code).
+
+    Args:
+        address: Entry point address in hex (e.g. "0x401000")
+        name: Optional name for the new function (default: Ghidra's FUN_ naming)
+
+    Returns:
+        Result message with the created function's name and entry point.
+    """
+    params = {"address": address}
+    if name:
+        params["name"] = name
+    return safe_post("create_function", params)
+
+@mcp.tool()
+def delete_function(address: str) -> str:
+    """
+    Delete the function at the given address, leaving its instructions intact.
+
+    Args:
+        address: Entry point address of the function in hex
+
+    Returns:
+        Result message.
+    """
+    return safe_post("delete_function", {"address": address})
+
+@mcp.tool()
+def create_label(address: str, name: str) -> str:
+    """
+    Create a user-defined label (symbol) at an address.
+
+    Args:
+        address: Address in hex (e.g. "0x401000")
+        name: Label name
+
+    Returns:
+        Result message.
+    """
+    return safe_post("create_label", {"address": address, "name": name})
+
+@mcp.tool()
+def undefine(address: str, length: int = 1) -> str:
+    """
+    Clear code units (instructions or data) over a range, returning it to
+    undefined bytes. Useful before re-disassembling misidentified regions.
+
+    Args:
+        address: Start address in hex
+        length: Number of bytes to clear (default: 1)
+
+    Returns:
+        Result message.
+    """
+    return safe_post("undefine", {"address": address, "length": length})
+
+@mcp.tool()
+def disassemble_at(address: str) -> str:
+    """
+    Disassemble at an address, following flow. Pairs with undefine() to fix
+    regions Ghidra parsed incorrectly, or with patch_bytes() after an edit.
+
+    Args:
+        address: Address in hex to begin disassembly at
+
+    Returns:
+        Result message with the number of instructions created.
+    """
+    return safe_post("disassemble_at", {"address": address})
+
+@mcp.tool()
+def save_program() -> str:
+    """
+    Save the current program to its project file. Renames, comments, types, and
+    byte patches live only in memory until this is called.
+
+    Returns:
+        Result message.
+    """
+    return safe_post("save_program", {})
+
+@mcp.tool()
+def undo(steps: int = 1) -> str:
+    """
+    Undo the last change(s) to the program.
+
+    Args:
+        steps: Number of changes to undo (default: 1)
+
+    Returns:
+        Result message naming what was undone.
+    """
+    return safe_post("undo", {"steps": steps})
+
+@mcp.tool()
+def redo(steps: int = 1) -> str:
+    """
+    Redo previously undone change(s).
+
+    Args:
+        steps: Number of changes to redo (default: 1)
+
+    Returns:
+        Result message naming what was redone.
+    """
+    return safe_post("redo", {"steps": steps})
+
+@mcp.tool()
+def search_decompiled(pattern: str, max_functions: int = 200, max_results: int = 50,
+                      case_sensitive: bool = False) -> list:
+    """
+    Search decompiled C output across functions for a regex pattern. Answers
+    questions like "which functions call VirtualAlloc" that a name search cannot.
+
+    Decompilation is expensive; max_functions bounds how many are decompiled.
+
+    Args:
+        pattern: Regular expression to match against decompiled C
+        max_functions: Maximum functions to decompile (default: 200)
+        max_results: Maximum matches to return (default: 50)
+        case_sensitive: Match case-sensitively (default: False)
+
+    Returns:
+        Matching functions with the matching line from their decompilation.
+    """
+    return safe_get("search_decompiled", {
+        "pattern": pattern,
+        "max_functions": max_functions,
+        "max_results": max_results,
+        "case_sensitive": str(case_sensitive).lower(),
+    })
+
+@mcp.tool()
+def search_instructions(pattern: str, max_results: int = 100, case_sensitive: bool = False) -> list:
+    """
+    Search disassembly text for a regex pattern across the whole program.
+
+    Args:
+        pattern: Regular expression matched against each instruction's text
+        max_results: Maximum matches to return (default: 100)
+        case_sensitive: Match case-sensitively (default: False)
+
+    Returns:
+        Matching addresses with instruction text and containing function.
+    """
+    return safe_get("search_instructions", {
+        "pattern": pattern,
+        "max_results": max_results,
+        "case_sensitive": str(case_sensitive).lower(),
+    })
+
+@mcp.tool()
+def search_scalars(value: str, max_results: int = 100) -> list:
+    """
+    Find instructions using a specific scalar (immediate) operand value.
+    Useful for tracking constants: magic numbers, sizes, XOR keys, hashes.
+
+    Args:
+        value: Scalar value, decimal or hex with 0x prefix (e.g. "0x1000", "4096")
+        max_results: Maximum matches to return (default: 100)
+
+    Returns:
+        Matching addresses with instruction text and containing function.
+    """
+    return safe_get("search_scalars", {"value": value, "max_results": max_results})
+
+@mcp.tool()
+def list_open_programs() -> list:
+    """
+    List programs currently open in the Ghidra tool, marking the active one.
+    Every other tool operates on the active program.
+
+    Returns:
+        Open program names with their project paths.
+    """
+    return safe_get("list_open_programs")
+
+@mcp.tool()
+def select_program(name: str) -> str:
+    """
+    Make an already-open program the active one, so subsequent tool calls
+    operate on it.
+
+    Args:
+        name: Program name or project path, as shown by list_open_programs()
+
+    Returns:
+        Result message.
+    """
+    return safe_post("select_program", {"name": name})
+
+@mcp.tool()
+def open_program(path: str) -> str:
+    """
+    Open a program from the current Ghidra project and make it active. Use after
+    import_binary() to work on a newly imported sample.
+
+    Args:
+        path: Project path of the program (e.g. "/samples/malware.exe")
+
+    Returns:
+        Result message.
+    """
+    return safe_post("open_program", {"path": path})
 
 
 def main():
