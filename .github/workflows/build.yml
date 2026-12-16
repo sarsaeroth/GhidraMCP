@@ -2,9 +2,8 @@ name: Build
 
 on:
   push:
-    branches: [ "main" ]
   pull_request:
-    branches: [ "main" ]
+  workflow_dispatch:
 
 jobs:
   build:
@@ -42,6 +41,11 @@ jobs:
 
     - name: Build Python package
       run: uv build
+
+    - name: Lint Python
+      run: |
+        uv run ruff check src
+        uv run ruff format --check src
 
     - name: Python tests (including headless integration)
       run: uv run --extra headless pytest -v
