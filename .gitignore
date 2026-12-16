@@ -60,3 +60,7 @@ lib/*.jar
 .beads-credential-key
 .beads/proxieddb/
 *.gate.lock*
+
+# Other AI agent configs (not used in this repo)
+.codex/
+.cursor/
