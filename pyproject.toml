@@ -31,7 +31,7 @@ ghidra-mcp = "ghidra_mcp.cli:main"
 Homepage = "https://github.com/LaurieWired/GhidraMCP"
 
 [dependency-groups]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "ruff>=0.6"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/ghidra_mcp"]
@@ -42,3 +42,7 @@ include = ["src/ghidra_mcp", "tests", "README.md", "LICENSE"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = ["ghidra: requires a Ghidra installation (GHIDRA_INSTALL_DIR)"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"

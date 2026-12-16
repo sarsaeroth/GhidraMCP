@@ -1,19 +1,25 @@
 package com.lauriewired.ghidramcp.gui;
 
 import java.lang.reflect.InvocationTargetException;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 import javax.swing.SwingUtilities;
 
+import com.lauriewired.ghidramcp.core.ExtModel.ProgramSummary;
 import com.lauriewired.ghidramcp.core.McpException;
 import com.lauriewired.ghidramcp.core.ProgramProvider;
+import com.lauriewired.ghidramcp.core.ProgramSelectors;
 
 import ghidra.app.services.CodeViewerService;
 import ghidra.app.services.DataTypeManagerService;
 import ghidra.app.services.DataTypeQueryService;
 import ghidra.app.services.ProgramManager;
+import ghidra.framework.model.DomainFile;
+import ghidra.framework.model.Project;
 import ghidra.framework.plugintool.PluginTool;
 import ghidra.program.model.address.Address;
 import ghidra.program.model.listing.Program;
@@ -34,6 +40,59 @@ public class GuiProgramProvider implements ProgramProvider {
 	public Program getProgram() {
 		ProgramManager pm = tool.getService(ProgramManager.class);
 		return pm != null ? pm.getCurrentProgram() : null;
+	}
+
+	@Override
+	public List<Program> getOpenPrograms() {
+		ProgramManager pm = tool.getService(ProgramManager.class);
+		return pm != null ? Arrays.asList(pm.getAllOpenPrograms()) : List.of();
+	}
+
+	@Override
+	public List<ProgramSummary> listPrograms() {
+		Project project = tool.getProject();
+		return ProgramSelectors.summarize(project != null ? project.getProjectData() : null,
+			getOpenPrograms(), getProgram());
+	}
+
+	@Override
+	public Program selectProgram(String selector) {
+		Program program = getProgram(selector);
+		ProgramManager pm = requireProgramManager();
+		runWrite(() -> {
+			pm.setCurrentProgram(program);
+			return null;
+		});
+		return program;
+	}
+
+	@Override
+	public Program openProgram(String path) {
+		for (Program p : getOpenPrograms()) {
+			if (ProgramSelectors.matches(p, path)) {
+				return p;
+			}
+		}
+		Project project = tool.getProject();
+		if (project == null) {
+			throw McpException.unsupported("No project is open in Ghidra");
+		}
+		DomainFile file = ProgramSelectors.resolveFile(project.getProjectData(), path);
+		ProgramManager pm = requireProgramManager();
+		Program program = runWrite(() -> pm.openProgram(file, DomainFile.DEFAULT_VERSION,
+			ProgramManager.OPEN_VISIBLE));
+		if (program == null) {
+			throw McpException.failed("Ghidra could not open " + file.getPathname());
+		}
+		return program;
+	}
+
+	private ProgramManager requireProgramManager() {
+		ProgramManager pm = tool.getService(ProgramManager.class);
+		if (pm == null) {
+			throw McpException.unsupported("Program manager service not available");
+		}
+		return pm;
 	}
 
 	@Override

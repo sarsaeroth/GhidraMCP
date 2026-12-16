@@ -16,7 +16,7 @@ from ghidra_mcp.backend import (
     DeferredBackend,
     GhidraBackend,
 )
-from ghidra_mcp.server import create_server
+from ghidra_mcp.server import CAP_PROJECT, create_server
 
 logger = logging.getLogger("ghidra_mcp")
 
@@ -61,7 +61,12 @@ def build_parser() -> argparse.ArgumentParser:
         "headless mode", "Run Ghidra in-process via PyGhidra instead of connecting to the GUI"
     )
     headless.add_argument("--headless", action="store_true", help="Enable headless mode")
-    headless.add_argument("--binary", type=Path, help="Binary to import/open (required)")
+    headless.add_argument(
+        "--binary",
+        type=Path,
+        help="Binary to import/open. Omit to serve an existing project (--project and "
+        "--project-name)",
+    )
     headless.add_argument(
         "--project",
         type=Path,
@@ -69,6 +74,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     headless.add_argument(
         "--project-name", help="Ghidra project name (default: <binary>_ghidra_mcp)"
+    )
+    headless.add_argument(
+        "--program",
+        help="Project mode: program selected by default (name or project path, e.g. /foo.dll)",
+    )
+    headless.add_argument(
+        "--read-only",
+        action="store_true",
+        help="Open the project read-only (automatic when another process holds its lock)",
     )
     headless.add_argument(
         "--no-analyze", action="store_true", help="Skip auto-analysis of the program"
@@ -111,8 +125,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> None:
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.headless and args.binary is None:
-        parser.error("--headless requires --binary")
+    if args.headless and args.binary is None and (args.project is None or not args.project_name):
+        parser.error("--headless requires --binary, or --project and --project-name")
 
     # stdout carries the MCP stdio stream, so logs must go to stderr.
     logging.basicConfig(
@@ -157,7 +171,7 @@ def run_headless(args: argparse.Namespace) -> None:
         protect_stdout()
 
     options = HeadlessOptions(
-        binary=args.binary.expanduser().resolve(),
+        binary=args.binary.expanduser().resolve() if args.binary else None,
         project_dir=args.project,
         project_name=args.project_name,
         analyze=not args.no_analyze,
@@ -166,6 +180,8 @@ def run_headless(args: argparse.Namespace) -> None:
         extension_jar=args.extension_jar,
         language=args.language,
         compiler=args.compiler,
+        program=args.program,
+        read_only=args.read_only,
     )
     backend = DeferredBackend(args.connect_timeout, args.timeout, args.ready_timeout)
     session = HeadlessSession(options, backend)
@@ -175,7 +191,7 @@ def run_headless(args: argparse.Namespace) -> None:
         logger.error("%s", e)
         sys.exit(1)
 
-    mcp = create_server(backend, args.mcp_host, args.mcp_port, capabilities=set())
+    mcp = create_server(backend, args.mcp_host, args.mcp_port, capabilities={CAP_PROJECT})
 
     def serve_then_stop() -> None:
         try:

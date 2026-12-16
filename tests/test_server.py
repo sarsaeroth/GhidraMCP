@@ -58,3 +58,33 @@ def test_rename_variable_requires_function_identity():
     mcp = create_server(GhidraBackend("http://127.0.0.1:1/"))
     with pytest.raises(ToolError, match="MISSING_PARAMETER"):
         asyncio.run(mcp.call_tool("rename_variable", {"old_name": "a", "new_name": "b"}))
+
+
+GLOBAL_TOOLS = {"list_programs", "select_program", "open_program", *GUI_ONLY_TOOLS}
+
+
+def tool_schemas(mcp) -> dict[str, dict]:
+    return {t.name: t.inputSchema for t in asyncio.run(mcp.list_tools())}
+
+
+def test_every_program_tool_accepts_program():
+    schemas = tool_schemas(create_server(GhidraBackend()))
+    missing = [n for n, s in schemas.items() if n not in GLOBAL_TOOLS and "program" not in s["properties"]]
+    assert not missing
+
+
+def test_program_is_forwarded_only_when_given(fake_backend):
+    fake_backend.ok("/decompile", {"code": ""})
+    mcp = create_server(GhidraBackend(fake_backend.url))
+    call(mcp, "decompile_function", name="f", program="/a.dll")
+    assert fake_backend.requests[-1][2] == {"name": "f", "program": "/a.dll"}
+    call(mcp, "decompile_function", name="f")
+    assert "program" not in fake_backend.requests[-1][2]
+
+
+def test_select_program_sends_selector(fake_backend):
+    fake_backend.ok("/select_program", {"name": "a.dll", "path": "/a.dll", "current": True})
+    mcp = create_server(GhidraBackend(fake_backend.url))
+    assert call(mcp, "select_program", program="a.dll")["current"] is True
+    assert fake_backend.requests[-1][:2] == ("POST", "/select_program")
+    assert fake_backend.requests[-1][2] == {"selector": "a.dll"}

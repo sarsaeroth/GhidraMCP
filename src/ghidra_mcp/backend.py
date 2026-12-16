@@ -68,7 +68,8 @@ class GhidraBackend:
             ) from e
         except requests.Timeout as e:
             raise BackendError(
-                "BACKEND_TIMEOUT", f"The GhidraMCP backend did not respond within {self.timeout[1]}s"
+                "BACKEND_TIMEOUT",
+                f"The GhidraMCP backend did not respond within {self.timeout[1]}s",
             ) from e
         except requests.RequestException as e:
             raise BackendError("BACKEND_UNAVAILABLE", str(e)) from e

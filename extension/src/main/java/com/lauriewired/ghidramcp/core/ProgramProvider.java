@@ -1,7 +1,11 @@
 package com.lauriewired.ghidramcp.core;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 import java.util.function.Supplier;
+
+import com.lauriewired.ghidramcp.core.ExtModel.ProgramSummary;
 
 import ghidra.app.services.DataTypeQueryService;
 import ghidra.program.model.address.Address;
@@ -18,6 +22,54 @@ public interface ProgramProvider {
 
 	/** @return the target program, or null if none is open */
 	Program getProgram();
+
+	/**
+	 * Resolves the program a request targets. A null or blank selector means the current program
+	 * (which may be null). Otherwise the selector is a program name or project path, and the
+	 * current selection is left unchanged.
+	 */
+	default Program getProgram(String selector) {
+		if (selector == null || selector.isBlank()) {
+			return getProgram();
+		}
+		for (Program p : getOpenPrograms()) {
+			if (ProgramSelectors.matches(p, selector)) {
+				return p;
+			}
+		}
+		throw McpException.notFound("No open program matches '" + selector + "'");
+	}
+
+	/** @return the programs this provider can serve without opening anything */
+	default List<Program> getOpenPrograms() {
+		Program p = getProgram();
+		return p != null ? List.of(p) : List.of();
+	}
+
+	/** @return every program available, including project files that are not open */
+	default List<ProgramSummary> listPrograms() {
+		Program current = getProgram();
+		List<ProgramSummary> out = new ArrayList<>();
+		for (Program p : getOpenPrograms()) {
+			out.add(ProgramSelectors.summary(p, true, p == current));
+		}
+		return out;
+	}
+
+	/** Makes the selected program the default for requests without a program parameter. */
+	default Program selectProgram(String selector) {
+		Program p = getProgram(selector);
+		if (p != getProgram()) {
+			throw McpException.unsupported("Switching programs is not supported in " + mode() +
+				" mode");
+		}
+		return p;
+	}
+
+	/** Opens a program from the project by path, without changing the current selection. */
+	default Program openProgram(String path) {
+		return getProgram(path);
+	}
 
 	/** @return "gui" or "headless" */
 	String mode();

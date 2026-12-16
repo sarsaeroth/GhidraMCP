@@ -1,4 +1,5 @@
-"""Headless mode: load a binary with PyGhidra and serve it through the same Java backend."""
+"""Headless mode: load a binary or a whole project with PyGhidra and serve it through the same
+Java backend."""
 
 from __future__ import annotations
 
@@ -24,7 +25,7 @@ class HeadlessError(RuntimeError):
 
 @dataclass
 class HeadlessOptions:
-    binary: Path
+    binary: Path | None = None  # None: serve an existing project (project_dir + project_name)
     project_dir: Path | None = None
     project_name: str | None = None
     analyze: bool = True
@@ -33,6 +34,8 @@ class HeadlessOptions:
     extension_jar: Path | None = None
     language: str | None = None
     compiler: str | None = None
+    program: str | None = None  # project mode: program selected by default
+    read_only: bool = False  # open the project read-only even if its lock is free
 
 
 def protect_stdout() -> None:
@@ -45,7 +48,7 @@ def protect_stdout() -> None:
 
 
 class HeadlessSession:
-    """Owns the JVM-side state for one headless program: project, program, backend server.
+    """Owns the JVM-side state for one headless session: project, programs, backend server.
 
     Ghidra's project APIs hang when first used from a Python thread other than the one that
     started the JVM, so start(), run() and close() must all be called on the main thread. The MCP
@@ -62,18 +65,23 @@ class HeadlessSession:
         self._server = None
         self._monitor = None
         self._closing = threading.Event()
+        self.read_only = False
 
     # ---- lifecycle -------------------------------------------------------------------------
 
     def start(self) -> None:
         """Validates options and starts the JVM."""
-        binary = self.options.binary
-        if not binary.is_file():
-            raise HeadlessError(f"Binary not found: {binary}")
+        opts = self.options
+        if opts.binary is not None:
+            if not opts.binary.is_file():
+                raise HeadlessError(f"Binary not found: {opts.binary}")
+        elif opts.project_dir is None or not opts.project_name:
+            raise HeadlessError("Without a binary, both a project directory and name are required")
         self._start_jvm()
 
     def load(self) -> None:
-        """Imports (if needed), analyzes and serves the program. Raises on failure."""
+        """Opens the project, imports and analyzes the binary if one was given, and serves the
+        project. Raises on failure."""
         self._open_program()
         self._serve()
 
@@ -191,15 +199,33 @@ class HeadlessSession:
             self._temp_dir = Path(tempfile.mkdtemp(prefix="ghidra-mcp-"))
             project_dir = self._temp_dir
         name = opts.project_name or f"{opts.binary.stem}_ghidra_mcp"
+        if opts.read_only:
+            return self._open_project_read_only(project_dir, name)
         try:
-            return pyghidra.open_project(str(project_dir), name, create=True)
+            return pyghidra.open_project(str(project_dir), name, create=opts.binary is not None)
         except Exception as e:
-            if "lock" in str(e).lower() or "LockException" in type(e).__name__:
+            if "lock" not in str(e).lower() and "LockException" not in type(e).__name__:
+                raise
+            if opts.binary is not None:
                 raise HeadlessError(
                     f"Project '{name}' in {project_dir} is locked; close it in the Ghidra GUI "
                     f"(or any other headless session) first"
                 ) from e
-            raise
+            logger.warning("Project '%s' is locked by another process; opening it read-only", name)
+            return self._open_project_read_only(project_dir, name)
+
+    def _open_project_read_only(self, project_dir: Path, name: str):
+        """Opens project data without taking the project lock. Reads work; writes fail with
+        READ_ONLY."""
+        from ghidra.framework.data import DefaultProjectData
+        from ghidra.framework.model import ProjectLocator
+
+        try:
+            data = DefaultProjectData(ProjectLocator(str(project_dir), name), False, False)
+        except Exception as e:
+            raise HeadlessError(f"Could not open project '{name}' read-only: {e}") from e
+        self.read_only = True
+        return _ReadOnlyProject(data, name)
 
     def _open_program(self) -> None:
         import pyghidra
@@ -209,6 +235,10 @@ class HeadlessSession:
         opts = self.options
         self.backend.status = "opening project"
         self._project = self._open_project()
+        if opts.binary is None:
+            return
+        if self.read_only:
+            raise HeadlessError("Cannot import a binary into a read-only project")
         program_path = "/" + opts.binary.name
         imported = False
         if self._project.getProjectData().getFile(program_path) is None:
@@ -245,7 +275,36 @@ class HeadlessSession:
         import jpype
 
         backend_cls = jpype.JClass("com.lauriewired.ghidramcp.headless.HeadlessBackend")
-        self._server = backend_cls.start(self._program, 0)
+        if self._program is not None:
+            default = self._program.getDomainFile().getPathname()
+        else:
+            default = self.options.program
+        self._server = backend_cls.startProject(
+            self._project.getProjectData(), default, self.read_only, self._should_save(), 0
+        )
         url = f"http://127.0.0.1:{self._server.getPort()}/"
-        logger.info("Serving %s on %s", self._program.getName(), url)
+        logger.info(
+            "Serving project %s%s on %s",
+            self._project.getName(),
+            " (read-only)" if self.read_only else "",
+            url,
+        )
         self.backend.set_ready(url)
+
+
+class _ReadOnlyProject:
+    """The parts of ghidra.framework.model.Project that a session uses, over project data opened
+    without the project lock."""
+
+    def __init__(self, data, name: str):
+        self._data = data
+        self._name = name
+
+    def getProjectData(self):
+        return self._data
+
+    def getName(self):
+        return self._name
+
+    def close(self) -> None:
+        self._data.close()

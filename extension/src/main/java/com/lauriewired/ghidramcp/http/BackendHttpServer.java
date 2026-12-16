@@ -36,7 +36,7 @@ public final class BackendHttpServer {
 	private static final Set<String> ALLOWED_HOSTS = Set.of("127.0.0.1", "localhost", "[::1]");
 
 	@FunctionalInterface
-	private interface Handler {
+	interface Handler {
 		Object handle(Request request, Program program);
 	}
 
@@ -121,14 +121,22 @@ public final class BackendHttpServer {
 		post("/set_disassembly_comment", (q, p) -> service.setComment(p, q.required("address"), q.present("comment"), CommentType.EOL));
 		post("/set_function_prototype", (q, p) -> service.setFunctionPrototype(p, q.required("function_address"), q.required("prototype"), provider.getDataTypeService(), monitor));
 		post("/set_local_variable_type", (q, p) -> service.setLocalVariableType(p, q.required("function_address"), q.required("variable_name"), q.required("new_type"), monitor));
+
+		// Fork additions live in ExtendedRoutes to keep this file close to upstream.
+		new ExtendedRoutes(provider, service).register(this);
 	}
 
-	private void get(String path, Handler handler) {
+	void get(String path, Handler handler) {
 		routes.put(path, new Route("GET", true, handler));
 	}
 
-	private void post(String path, Handler handler) {
+	void post(String path, Handler handler) {
 		routes.put(path, new Route("POST", true, handler));
+	}
+
+	/** Registers a route that runs even when no program is open (program may be null). */
+	void route(String method, String path, Handler handler) {
+		routes.put(path, new Route(method, false, handler));
 	}
 
 	private Address currentAddress() {
@@ -175,7 +183,7 @@ public final class BackendHttpServer {
 					path + " requires " + route.method());
 			}
 			Request request = Request.parse(exchange);
-			Program program = provider.getProgram();
+			Program program = provider.getProgram(request.optional("program"));
 			if (route.needsProgram() && program == null) {
 				throw McpException.noProgram();
 			}
