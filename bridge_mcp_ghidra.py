@@ -32,6 +32,9 @@ ghidra_path = None
 # Default project directory for headless imports
 ghidra_projects_dir = None
 
+# Path to bundled scripts (FindCryptConstants, etc.)
+scripts_dir = None
+
 def safe_get(endpoint: str, params: dict = None) -> list:
     """
     Perform a GET request with optional query parameters.
@@ -312,16 +315,19 @@ def _find_headless_analyzer():
 
 @mcp.tool()
 def import_binary(binary_path: str, project_name: str = None, project_dir: str = None,
-                  analysis_timeout: int = 600) -> str:
+                  analysis_timeout: int = 600, run_findcrypt: bool = True) -> str:
     """
     Import a binary into a Ghidra project using headless analysis.
     Creates the project if it doesn't exist. Runs auto-analysis on the binary.
+    By default, also runs FindCryptConstants as a post-analysis script to identify
+    known cryptographic constants (SHA, AES, Blowfish, etc.).
 
     Args:
         binary_path: Absolute path to the binary file to import.
         project_name: Name for the Ghidra project (defaults to binary filename).
         project_dir: Directory for Ghidra projects (defaults to configured projects dir).
         analysis_timeout: Timeout in seconds for analysis per file (default 600).
+        run_findcrypt: Run the FindCryptConstants script after analysis (default True).
 
     Returns:
         Status message with project location and analysis summary.
@@ -351,25 +357,55 @@ def import_binary(binary_path: str, project_name: str = None, project_dir: str =
         "-analysisTimeoutPerFile", str(analysis_timeout),
     ]
 
+    # Wire in FindCryptConstants as a post-script
+    findcrypt_script = None
+    if run_findcrypt and scripts_dir:
+        findcrypt_script = os.path.join(scripts_dir, "FindCryptConstants.java")
+        if os.path.isfile(findcrypt_script):
+            cmd.extend(["-scriptPath", scripts_dir,
+                        "-postScript", "FindCryptConstants.java"])
+        else:
+            findcrypt_script = None  # not found, skip silently
+
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=analysis_timeout + 120)
         output_lines = result.stdout.splitlines()
-        # Extract key info lines
+
+        # Separate import/analysis summary from FindCrypt output
         summary = []
+        findcrypt_output = []
+        in_findcrypt = False
         for line in output_lines:
-            lower = line.lower()
-            if any(k in lower for k in ["import", "analyz", "error", "warning", "report", "save"]):
-                summary.append(line.strip())
+            stripped = line.strip()
+            if "FindCryptConstants" in stripped and "Scanning" in stripped:
+                in_findcrypt = True
+            if in_findcrypt:
+                if any(k in stripped for k in ["FOUND:", "IMMEDIATE:", "Scan complete", "===", "---", "Scanning"]):
+                    findcrypt_output.append(stripped)
+            else:
+                lower = stripped.lower()
+                if any(k in lower for k in ["import", "analyz", "error", "warning", "report", "save"]):
+                    summary.append(stripped)
 
         status = "SUCCESS" if result.returncode == 0 else f"FAILED (exit code {result.returncode})"
         stderr_msg = ""
         if result.returncode != 0 and result.stderr:
             stderr_msg = "\n\nStderr:\n" + result.stderr[-2000:]
 
-        return (f"Headless import {status}\n"
-                f"Project: {project_dir}/{project_name}\n"
-                f"Binary: {binary_path}\n\n"
-                f"Output:\n" + "\n".join(summary[-30:]) + stderr_msg)
+        parts = [
+            f"Headless import {status}",
+            f"Project: {project_dir}/{project_name}",
+            f"Binary: {binary_path}",
+            "",
+            "Import/Analysis:",
+            "\n".join(summary[-20:]),
+        ]
+        if findcrypt_output:
+            parts.extend(["", "Crypto Constants:", "\n".join(findcrypt_output)])
+        elif findcrypt_script:
+            parts.extend(["", "Crypto Constants: (none detected)"])
+
+        return "\n".join(parts) + stderr_msg
     except subprocess.TimeoutExpired:
         return f"Error: Headless analysis timed out after {analysis_timeout + 120}s"
     except Exception as e:
@@ -980,16 +1016,20 @@ def main():
                         help="Path to Ghidra installation directory (for headless analysis)")
     parser.add_argument("--projects-dir", type=str, default=None,
                         help="Directory for Ghidra projects (default: ~/cerg/projects)")
+    parser.add_argument("--scripts-dir", type=str, default=None,
+                        help="Directory containing bundled Ghidra scripts (FindCryptConstants, etc.)")
     args = parser.parse_args()
 
     # Use the global variable to ensure it's properly updated
-    global ghidra_server_url, ghidra_path, ghidra_projects_dir
+    global ghidra_server_url, ghidra_path, ghidra_projects_dir, scripts_dir
     if args.ghidra_server:
         ghidra_server_url = args.ghidra_server
     if args.ghidra_path:
         ghidra_path = args.ghidra_path
     if args.projects_dir:
         ghidra_projects_dir = args.projects_dir
+    if args.scripts_dir:
+        scripts_dir = args.scripts_dir
     
     if args.transport == "sse":
         try:
