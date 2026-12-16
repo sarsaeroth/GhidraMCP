@@ -106,6 +106,15 @@ public interface ProgramProvider {
 		throw McpException.unsupported("Importing is only supported in headless project mode");
 	}
 
+	/**
+	 * Runs an action that writes through its own transactions (a script, an import) so it does
+	 * not interleave with other writes. In the GUI it runs directly on the calling thread, as
+	 * the Script Manager does; headless it takes the write lock.
+	 */
+	default <T> T runExclusive(Supplier<T> action) {
+		return action.get();
+	}
+
 	/** @return "gui" or "headless" */
 	String mode();
 

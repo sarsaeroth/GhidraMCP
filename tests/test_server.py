@@ -127,3 +127,23 @@ def test_run_script_sends_args_as_lines(fake_backend):
     call(mcp, "run_script", script="X.java", args=["a b", "c"])
     params = fake_backend.requests[-1][2]
     assert params["args"] == "a b\nc" and params["type"] == "java"
+
+
+def test_slow_calls_run_concurrently(fake_backend):
+    import time
+
+    def slow(params):
+        time.sleep(1.0)
+        return {"success": True, "data": {"ok": True}}
+
+    fake_backend.routes["/program_info"] = (200, slow)
+    mcp = create_server(GhidraBackend(fake_backend.url))
+
+    async def four_calls():
+        import asyncio as aio
+
+        return await aio.gather(*(mcp.call_tool("get_program_info", {}) for _ in range(4)))
+
+    start = time.monotonic()
+    asyncio.run(four_calls())
+    assert time.monotonic() - start < 2.5

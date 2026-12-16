@@ -227,3 +227,28 @@ def test_analysis_status_and_reanalyze(mcp):
 def test_save_program(mcp):
     saved = call(mcp, "save_program")
     assert saved["path"].startswith("/")
+
+
+def test_concurrent_reads_and_writes(mcp):
+    fns = functions(mcp)
+    renames = {"add_numbers": "c_add", "mul_numbers": "c_mul", "checksum": "c_sum"}
+
+    async def burst():
+        calls = [
+            mcp.call_tool(
+                "rename_function_by_address", {"function_address": fns[old], "new_name": new}
+            )
+            for old, new in renames.items()
+        ]
+        calls += [
+            mcp.call_tool("decompile_function_by_address", {"address": fns["compute"]})
+            for _ in range(4)
+        ]
+        calls.append(mcp.call_tool("search_decompiled", {"pattern": "return"}))
+        return await asyncio.gather(*calls)
+
+    asyncio.run(burst())
+    names = functions(mcp)
+    assert {new for new in renames.values()} <= set(names)
+    for old, new in renames.items():
+        call(mcp, "rename_function_by_address", function_address=fns[old], new_name=old)

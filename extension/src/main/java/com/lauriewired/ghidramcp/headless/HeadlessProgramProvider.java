@@ -35,7 +35,7 @@ public class HeadlessProgramProvider implements ProgramProvider {
 	}
 
 	@Override
-	public <T> T runWrite(Supplier<T> action) {
+	public synchronized <T> T runWrite(Supplier<T> action) {
 		return action.get();
 	}
 }

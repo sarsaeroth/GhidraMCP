@@ -43,6 +43,8 @@ public class ProjectProgramProvider implements ProgramProvider {
 	private final File pdbCache;
 	private final Map<String, Program> open = new LinkedHashMap<>();
 	private volatile String currentPath;
+	private final java.util.concurrent.locks.ReentrantLock writeLock =
+		new java.util.concurrent.locks.ReentrantLock();
 
 	/**
 	 * @param project the open project, or null when only read-only project data is available
@@ -83,8 +85,8 @@ public class ProjectProgramProvider implements ProgramProvider {
 			throw new McpException("READ_ONLY", 409,
 				"Cannot import: the project is open read-only");
 		}
-		return ProjectImporter.importProgram(project, this, request,
-			pdbCache != null ? pdbCache : ProjectImporter.defaultPdbCache());
+		return runExclusive(() -> ProjectImporter.importProgram(project, this, request,
+			pdbCache != null ? pdbCache : ProjectImporter.defaultPdbCache()));
 	}
 
 	/** Releases a cached program (before its file is deleted or replaced). */
@@ -147,13 +149,34 @@ public class ProjectProgramProvider implements ProgramProvider {
 		return Set.of(CAP_PROJECT);
 	}
 
+	/**
+	 * Runs writes one at a time. Ghidra merges concurrent transactions on a program into one, so
+	 * a failing write on one request thread would otherwise roll back another's changes.
+	 */
 	@Override
 	public <T> T runWrite(Supplier<T> action) {
 		if (readOnly) {
 			throw new McpException("READ_ONLY", 409,
 				"The project is open read-only (another process holds its lock)");
 		}
-		return action.get();
+		writeLock.lock();
+		try {
+			return action.get();
+		}
+		finally {
+			writeLock.unlock();
+		}
+	}
+
+	@Override
+	public <T> T runExclusive(Supplier<T> action) {
+		writeLock.lock();
+		try {
+			return action.get();
+		}
+		finally {
+			writeLock.unlock();
+		}
 	}
 
 	private synchronized Program open(DomainFile file) {

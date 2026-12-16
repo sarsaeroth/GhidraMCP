@@ -49,10 +49,10 @@ final class ExtendedRoutes {
 		s.route("GET", "/scripts", (q, p) -> ScriptRunner.list(provider.scriptDirectories(),
 			q.optional("filter")));
 		// Program is optional: a script can work on the project alone (p may be null).
-		s.route("POST", "/run_script", (q, p) -> ScriptRunner.run(provider.getTool(),
-			provider.getProject(), p, q.optional("script"), q.optional("body"),
+		s.route("POST", "/run_script", (q, p) -> provider.runExclusive(() -> ScriptRunner.run(
+			provider.getTool(), provider.getProject(), p, q.optional("script"), q.optional("body"),
 			q.optional("type"), lines(q.optional("args")), provider.scriptDirectories(),
-			monitor));
+			monitor)));
 
 		// ---- Search ------------------------------------------------------------------------
 		s.get("/search_memory", (q, p) -> ext.searchMemory(p, q.required("pattern"),

@@ -6,15 +6,45 @@ Every program tool takes an optional `program` (name or project path)."""
 
 from __future__ import annotations
 
+import functools
+import logging
 from pathlib import Path
 from typing import Any, Literal
 
+import anyio.to_thread
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 
 from ghidra_mcp.backend import BackendError, GhidraBackend
 
 Result = dict[str, Any]
+
+logger = logging.getLogger("ghidra_mcp")
+
+
+def offload_sync_tools(mcp: FastMCP) -> None:
+    """Runs synchronous tools in worker threads. FastMCP calls them directly on the event loop,
+    so one slow backend call (a decompile, a search, an import) would block every other client
+    of an HTTP transport. The backend handles concurrent requests."""
+    try:
+        tools = mcp._tool_manager.list_tools()
+    except AttributeError:  # FastMCP internals changed; keep the default behavior
+        logger.warning("Could not offload tools to threads; calls will run serially")
+        return
+    for tool in tools:
+        if tool.is_async:
+            continue
+        tool.fn = _threaded(tool.fn)
+        tool.is_async = True
+
+
+def _threaded(fn):
+    @functools.wraps(fn)
+    async def run(**kwargs):
+        return await anyio.to_thread.run_sync(functools.partial(fn, **kwargs))
+
+    return run
+
 
 # Operations that decompile many functions or run analysis can take minutes.
 SLOW_TIMEOUT = 900.0

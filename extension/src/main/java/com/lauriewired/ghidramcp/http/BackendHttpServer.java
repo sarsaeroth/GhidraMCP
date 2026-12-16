@@ -26,14 +26,18 @@ import ghidra.util.Msg;
 import ghidra.util.task.TaskMonitor;
 
 /**
- * Loopback-only HTTP backend used by the ghidra-mcp Python server. Requests are handled one at a
- * time on a dedicated thread.
+ * Loopback-only HTTP backend used by the ghidra-mcp Python server. Requests are handled on a
+ * small thread pool so a slow decompile or search does not block other clients; program writes
+ * are serialized by the {@link ProgramProvider}.
  */
 public final class BackendHttpServer {
 
 	public static final String VERSION = "2.0.0";
 
 	private static final Set<String> ALLOWED_HOSTS = Set.of("127.0.0.1", "localhost", "[::1]");
+
+	/** Request threads. Overridable with -Dghidramcp.threads=N. */
+	private static final int THREADS = Math.max(1, Integer.getInteger("ghidramcp.threads", 4));
 
 	@FunctionalInterface
 	interface Handler {
@@ -60,8 +64,9 @@ public final class BackendHttpServer {
 		stop();
 		server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 0);
 		server.createContext("/", this::dispatch);
-		executor = Executors.newSingleThreadExecutor(r -> {
-			Thread t = new Thread(r, "GhidraMCP-HTTP");
+		java.util.concurrent.atomic.AtomicInteger n = new java.util.concurrent.atomic.AtomicInteger();
+		executor = Executors.newFixedThreadPool(THREADS, r -> {
+			Thread t = new Thread(r, "GhidraMCP-HTTP-" + n.incrementAndGet());
 			t.setDaemon(true);
 			return t;
 		});

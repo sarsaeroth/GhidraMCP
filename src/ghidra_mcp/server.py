@@ -8,7 +8,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 
 from ghidra_mcp.backend import BackendError, GhidraBackend
-from ghidra_mcp.extended_tools import register_extended_tools
+from ghidra_mcp.extended_tools import offload_sync_tools, register_extended_tools
 
 CAP_GUI_CONTEXT = "gui_context"
 CAP_PROJECT = "project"
@@ -327,5 +327,6 @@ def create_server(
         return post("set_disassembly_comment", program, address=address, comment=comment)
 
     register_extended_tools(mcp, backend, capabilities)
+    offload_sync_tools(mcp)
 
     return mcp
