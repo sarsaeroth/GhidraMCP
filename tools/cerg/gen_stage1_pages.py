@@ -22,9 +22,9 @@ import sys
 import time
 from pathlib import Path
 
-DECOMP_ROOT = Path("/tmp/decomp_out")
-VAULT_FUNCS = Path.home() / "cerg" / "vault" / "functions"
-VAULT_FUNCS.mkdir(parents=True, exist_ok=True)
+# Override with CERG_DECOMP_OUT and CERG_VAULT_DIR.
+DECOMP_ROOT = Path(os.environ.get("CERG_DECOMP_OUT", "/tmp/decomp_out"))
+VAULT_FUNCS = Path(os.environ.get("CERG_VAULT_DIR", Path.home() / "cerg" / "vault")) / "functions"
 TODAY = time.strftime("%Y-%m-%d")
 
 # ─── Lead-flag heuristics ────────────────────────────────────────────────────
@@ -285,6 +285,7 @@ def gen_binary(binary: str) -> tuple[int, int]:
 
 
 def main():
+    VAULT_FUNCS.mkdir(parents=True, exist_ok=True)
     if len(sys.argv) > 1:
         bins = sys.argv[1:]
     else:

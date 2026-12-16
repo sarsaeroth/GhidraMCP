@@ -14,12 +14,14 @@ Reports:
 - exit 0 if zero gaps + zero malformed pages, exit 1 otherwise
 """
 from __future__ import annotations
+import os
 import re
 import sys
 from pathlib import Path
 
-DECOMP_ROOT = Path("/tmp/decomp_out")
-VAULT_FUNCS = Path.home() / "cerg" / "vault" / "functions"
+# Override with CERG_DECOMP_OUT and CERG_VAULT_DIR.
+DECOMP_ROOT = Path(os.environ.get("CERG_DECOMP_OUT", "/tmp/decomp_out"))
+VAULT_FUNCS = Path(os.environ.get("CERG_VAULT_DIR", Path.home() / "cerg" / "vault")) / "functions"
 
 REQUIRED_HEADERS = ("## Summary", "## Lead flags", "## Decompilation")
 

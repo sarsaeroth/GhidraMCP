@@ -18,20 +18,22 @@ import sys
 import time
 from pathlib import Path
 
-PROJECTS_DIR = Path.home() / "cerg" / "projects"
-PROJECT_NAME = "windows"
-GHIDRA_PATH = Path.home() / "cerg" / "ghidra"
+# Override with CERG_PROJECTS_DIR, CERG_PROJECT_NAME, GHIDRA_INSTALL_DIR, CERG_DECOMP_OUT.
+PROJECTS_DIR = Path(os.environ.get("CERG_PROJECTS_DIR", Path.home() / "cerg" / "projects"))
+PROJECT_NAME = os.environ.get("CERG_PROJECT_NAME", "windows")
+GHIDRA_PATH = Path(os.environ.get("GHIDRA_INSTALL_DIR", Path.home() / "cerg" / "ghidra"))
+DEFAULT_OUT = Path(os.environ.get("CERG_DECOMP_OUT", "/tmp/decomp_out"))
 
 if len(sys.argv) < 2:
     print("usage: decompile_dll.py <binary_name> [out_dir]", file=sys.stderr)
     sys.exit(2)
 binary = sys.argv[1]
-out_dir = Path(sys.argv[2]) if len(sys.argv) > 2 else Path("/tmp/decomp_out")
+out_dir = Path(sys.argv[2]) if len(sys.argv) > 2 else DEFAULT_OUT
 out_dir.mkdir(parents=True, exist_ok=True)
 
-# chdir to /tmp before pyghidra import (see CLAUDE.md note about the
-# `ghidra/` subdir shadowing JPype's `ghidra` package and triggering recursion)
-os.chdir("/tmp")
+# chdir away from any directory with a `ghidra/` subdir before importing pyghidra: it shadows
+# JPype's `ghidra` package and triggers import recursion.
+os.chdir(os.environ.get("TMPDIR", "/tmp"))
 
 import pyghidra
 pyghidra.start(install_dir=str(GHIDRA_PATH))
@@ -43,9 +45,8 @@ from ghidra.framework.data import DefaultProjectData
 
 t0 = time.time()
 
-# Always go read-only via DefaultProjectData(URL) — bypasses the writer lock so
-# this script can run alongside the MCP bridge. Same fallback pattern as
-# bridge_pyghidra.py:_open_project_or_readonly.
+# Always go read-only via DefaultProjectData — bypasses the writer lock so this script can run
+# alongside a ghidra-mcp headless session (same fallback as ghidra_mcp.headless).
 locator = ProjectLocator(str(PROJECTS_DIR), PROJECT_NAME)
 # DefaultProjectData(ProjectLocator, createIfDoesNotExist, isInWritableProject)
 # Both False = open existing, NOT writable (= no writer lock needed)

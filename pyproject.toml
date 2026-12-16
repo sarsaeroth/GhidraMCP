@@ -26,6 +26,7 @@ headless = ["pyghidra>=3.1"]
 
 [project.scripts]
 ghidra-mcp = "ghidra_mcp.cli:main"
+ghidra-mcp-call = "ghidra_mcp.call:main"
 
 [project.urls]
 Homepage = "https://github.com/LaurieWired/GhidraMCP"

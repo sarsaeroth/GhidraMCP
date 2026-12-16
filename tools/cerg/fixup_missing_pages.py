@@ -25,6 +25,7 @@ def expected_page_name(binary: str, name: str, addr: str) -> str:
 
 
 def main():
+    VAULT_FUNCS.mkdir(parents=True, exist_ok=True)
     binaries = sorted(d.name for d in DECOMP_ROOT.iterdir() if d.is_dir())
     t0 = time.time()
     total_fixed = 0
