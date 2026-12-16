@@ -1,12 +1,16 @@
 package com.lauriewired.ghidramcp.http;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
+import com.lauriewired.ghidramcp.core.ExtModel.ImportRequest;
 import com.lauriewired.ghidramcp.core.ExtendedAnalysisService;
 import com.lauriewired.ghidramcp.core.GhidraAnalysisService;
 import com.lauriewired.ghidramcp.core.ProgramProvider;
 import com.lauriewired.ghidramcp.core.ProgramSelectors;
+import com.lauriewired.ghidramcp.core.ScriptRunner;
 
 import ghidra.program.model.listing.Program;
 import ghidra.util.task.TaskMonitor;
@@ -35,6 +39,20 @@ final class ExtendedRoutes {
 		s.route("POST", "/open_program",
 			(q, p) -> selected(provider.openProgram(q.required("path"))));
 		s.post("/save_program", (q, p) -> ext.save(p, monitor));
+		s.route("GET", "/project", (q, p) -> provider.projectStatus());
+		s.route("POST", "/import_program", (q, p) -> provider.importProgram(new ImportRequest(
+			q.required("binary_path"), q.optional("folder"), q.optional("name"),
+			bool(q, "overwrite"), !bool(q, "no_analysis"), q.intParam("analysis_timeout", 600),
+			!bool(q, "no_pdb"), lines(q.optional("post_scripts")))));
+
+		// ---- Scripts -----------------------------------------------------------------------
+		s.route("GET", "/scripts", (q, p) -> ScriptRunner.list(provider.scriptDirectories(),
+			q.optional("filter")));
+		// Program is optional: a script can work on the project alone (p may be null).
+		s.route("POST", "/run_script", (q, p) -> ScriptRunner.run(provider.getTool(),
+			provider.getProject(), p, q.optional("script"), q.optional("body"),
+			q.optional("type"), lines(q.optional("args")), provider.scriptDirectories(),
+			monitor));
 
 		// ---- Search ------------------------------------------------------------------------
 		s.get("/search_memory", (q, p) -> ext.searchMemory(p, q.required("pattern"),
@@ -94,9 +112,22 @@ final class ExtendedRoutes {
 		return v != null && (v.equalsIgnoreCase("true") || v.equals("1"));
 	}
 
+	/** Splits a newline-separated parameter into its non-empty lines. */
+	private static List<String> lines(String value) {
+		List<String> out = new ArrayList<>();
+		if (value != null) {
+			for (String line : value.split("\n")) {
+				if (!line.isBlank()) {
+					out.add(line.strip());
+				}
+			}
+		}
+		return out;
+	}
+
 	private Map<String, Object> selected(Program program) {
 		Map<String, Object> out = new LinkedHashMap<>();
-		out.put("name", program.getName());
+		out.put("name", ProgramSelectors.nameOf(program));
 		out.put("path", ProgramSelectors.pathOf(program));
 		out.put("current", program == provider.getProgram());
 		return out;

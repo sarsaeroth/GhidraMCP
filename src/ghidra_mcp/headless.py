@@ -9,7 +9,7 @@ import shutil
 import sys
 import tempfile
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from ghidra_mcp.backend import DeferredBackend
@@ -17,6 +17,13 @@ from ghidra_mcp.backend import DeferredBackend
 logger = logging.getLogger("ghidra_mcp.headless")
 
 RESTRICTED_EXTENSIONS_PROPERTY = "ghidra.extensions.classpath.restricted"
+
+# In a source checkout, the repository's scripts/ (FindCryptConstants.java, ...).
+CHECKOUT_SCRIPTS_DIR = Path(__file__).resolve().parents[2] / "scripts"
+
+
+def default_scripts_dirs() -> list[Path]:
+    return [CHECKOUT_SCRIPTS_DIR] if CHECKOUT_SCRIPTS_DIR.is_dir() else []
 
 
 class HeadlessError(RuntimeError):
@@ -36,6 +43,8 @@ class HeadlessOptions:
     compiler: str | None = None
     program: str | None = None  # project mode: program selected by default
     read_only: bool = False  # open the project read-only even if its lock is free
+    scripts_dirs: list[Path] = field(default_factory=list)  # extra Ghidra script directories
+    pdb_cache: Path | None = None  # symbol-server PDB cache (default: Ghidra's symbols dir)
 
 
 def protect_stdout() -> None:
@@ -279,8 +288,22 @@ class HeadlessSession:
             default = self._program.getDomainFile().getPathname()
         else:
             default = self.options.program
+        import jpype
+
+        opts = self.options
+        scripts = [
+            str(d.expanduser().resolve()) for d in opts.scripts_dirs or default_scripts_dirs()
+        ]
         self._server = backend_cls.startProject(
-            self._project.getProjectData(), default, self.read_only, self._should_save(), 0
+            self._project.getProjectData(),
+            None if self.read_only else self._project,
+            self._project.getName(),
+            default,
+            self.read_only,
+            self._should_save(),
+            jpype.JClass("java.util.ArrayList")(scripts),
+            str(opts.pdb_cache.expanduser().resolve()) if opts.pdb_cache else None,
+            0,
         )
         url = f"http://127.0.0.1:{self._server.getPort()}/"
         logger.info(

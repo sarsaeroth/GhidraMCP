@@ -1,13 +1,19 @@
 package com.lauriewired.ghidramcp.core;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Supplier;
 
+import com.lauriewired.ghidramcp.core.ExtModel.ImportRequest;
+import com.lauriewired.ghidramcp.core.ExtModel.ImportResult;
 import com.lauriewired.ghidramcp.core.ExtModel.ProgramSummary;
+import com.lauriewired.ghidramcp.core.ExtModel.ProjectStatus;
 
 import ghidra.app.services.DataTypeQueryService;
+import ghidra.framework.model.Project;
+import ghidra.framework.plugintool.PluginTool;
 import ghidra.program.model.address.Address;
 import ghidra.program.model.listing.Program;
 
@@ -69,6 +75,35 @@ public interface ProgramProvider {
 	/** Opens a program from the project by path, without changing the current selection. */
 	default Program openProgram(String path) {
 		return getProgram(path);
+	}
+
+	/** @return the GUI tool, or null in headless mode (scripts get it as state.getTool()) */
+	default PluginTool getTool() {
+		return null;
+	}
+
+	/** @return the project, or null if there is none or it is open read-only */
+	default Project getProject() {
+		return null;
+	}
+
+	/** @return directories searched for scripts besides Ghidra's own script directories */
+	default List<File> scriptDirectories() {
+		return List.of();
+	}
+
+	default ProjectStatus projectStatus() {
+		Program current = getProgram();
+		Project project = getProject();
+		return new ProjectStatus(mode(), project != null ? project.getName() : null,
+			project != null ? project.getProjectLocator().getProjectDir().getPath() : null,
+			false, current != null ? ProgramSelectors.pathOf(current) : null,
+			getOpenPrograms().size());
+	}
+
+	/** Imports a binary into the project and (optionally) analyzes it. */
+	default ImportResult importProgram(ImportRequest request) {
+		throw McpException.unsupported("Importing is only supported in headless project mode");
 	}
 
 	/** @return "gui" or "headless" */

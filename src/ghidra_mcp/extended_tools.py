@@ -6,6 +6,7 @@ Every program tool takes an optional `program` (name or project path)."""
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Literal
 
 from mcp.server.fastmcp import FastMCP
@@ -19,7 +20,16 @@ Result = dict[str, Any]
 SLOW_TIMEOUT = 900.0
 
 
-def register_extended_tools(mcp: FastMCP, backend: GhidraBackend) -> None:
+CAP_PROJECT = "project"
+
+
+def register_extended_tools(
+    mcp: FastMCP, backend: GhidraBackend, capabilities: set[str] | None = None
+) -> None:
+    """Registers the extended tools. Project tools (import, list_projects) are registered when
+    the backend serves a project, or when its capabilities are unknown."""
+    project_mode = capabilities is None or CAP_PROJECT in capabilities
+
     def call(
         method: str, endpoint: str, program: str | None, timeout: float | None = None, **params
     ) -> Any:
@@ -41,6 +51,98 @@ def register_extended_tools(mcp: FastMCP, backend: GhidraBackend) -> None:
         """Save the program to its project file so edits survive a restart. Headless project
         sessions also save changed programs on exit."""
         return post("save_program", program)
+
+    @mcp.tool()
+    def project_status() -> Result:
+        """Mode, project name and location, whether it is read-only (another process holds
+        the project lock), the default program, and how many programs are open."""
+        return get("project", None)
+
+    # ---- Scripts -------------------------------------------------------------------------
+
+    @mcp.tool()
+    def list_scripts(filter: str | None = None) -> list[Result]:
+        """List Ghidra scripts (.java/.py) available to run_script, optionally filtered by a
+        substring of the file name."""
+        return get("scripts", None, filter=filter)
+
+    @mcp.tool()
+    def run_script(
+        script: str | None = None,
+        body: str | None = None,
+        type: Literal["java", "python"] = "java",
+        args: list[str] | None = None,
+        program: str | None = None,
+    ) -> Result:
+        """Run a Ghidra script in-process against the live program and return its output.
+        Give either `script` (a file name from list_scripts, or an absolute path) or `body`
+        (source text: a Java class extending GhidraScript, or Python when PyGhidra is
+        available). The script sees currentProgram, and its changes apply to the program like
+        any other edit."""
+        if not script and not body:
+            raise ToolError("[MISSING_PARAMETER] script or body is required")
+        return call(
+            "POST",
+            "run_script",
+            program,
+            SLOW_TIMEOUT,
+            script=script,
+            body=body,
+            type=type,
+            args="\n".join(args or []),
+        )
+
+    if project_mode:
+
+        @mcp.tool()
+        def import_program(
+            binary_path: str,
+            folder: str = "/",
+            name: str | None = None,
+            overwrite: bool = False,
+            analyze: bool = True,
+            analysis_timeout: int = 600,
+            apply_pdb: bool = True,
+            run_findcrypt: bool = True,
+            post_scripts: list[str] | None = None,
+        ) -> Result:
+            """Import a binary into the served project (headless project mode), apply a
+            matching PDB from the local symbol cache (exact GUID/age), auto-analyze, run
+            post-analysis scripts (FindCryptConstants.java by default), and save. The new program
+            is then usable via `program=<path>`."""
+            scripts = (["FindCryptConstants.java"] if run_findcrypt else []) + (post_scripts or [])
+            return call(
+                "POST",
+                "import_program",
+                None,
+                max(SLOW_TIMEOUT, analysis_timeout + 300),
+                binary_path=binary_path,
+                folder=folder,
+                name=name,
+                overwrite=overwrite,
+                no_analysis=not analyze,
+                analysis_timeout=analysis_timeout,
+                no_pdb=not apply_pdb,
+                post_scripts="\n".join(scripts),
+            )
+
+        @mcp.tool()
+        def list_projects(project_dir: str | None = None) -> list[Result]:
+            """List Ghidra projects (*.gpr) in a directory; by default the one containing the
+            served project."""
+            if project_dir is None:
+                project_dir = str(Path(get("project", None)["location"]).parent)
+            root = Path(project_dir).expanduser()
+            if not root.is_dir():
+                raise ToolError(f"[NOT_FOUND] Not a directory: {root}")
+            return [
+                {
+                    "name": gpr.stem,
+                    "path": str(gpr.with_suffix("")),
+                    "locked": gpr.with_suffix(".lock").exists(),
+                }
+                for gpr in sorted(root.glob("*.gpr"))
+            ]
 
     # ---- Search --------------------------------------------------------------------------
 

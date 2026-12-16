@@ -22,6 +22,28 @@ public final class ExtModel {
 	public record Saved(String name, String path) {
 	}
 
+	public record ProjectStatus(String mode, String project, String location, boolean readOnly,
+			String currentProgram, int openPrograms) {
+	}
+
+	public record ImportRequest(String binaryPath, String folder, String name, boolean overwrite,
+			boolean analyze, int analysisTimeoutSeconds, boolean applyPdb,
+			List<String> postScripts) {
+	}
+
+	public record ImportResult(String path, String languageId, boolean analyzed,
+			boolean analysisTimedOut, int functionCount, String pdb, List<ScriptRun> postScripts) {
+	}
+
+	// ---- Scripts -------------------------------------------------------------------------------
+
+	public record ScriptInfo(String name, String path) {
+	}
+
+	public record ScriptRun(String script, boolean succeeded, String output, String error,
+			boolean outputTruncated) {
+	}
+
 	// ---- Search --------------------------------------------------------------------------------
 
 	/** A window of search results. Searches stop early, so there is no total. */

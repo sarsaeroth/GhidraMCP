@@ -29,9 +29,15 @@ public final class ProgramSelectors {
 		return df != null ? df.getPathname() : null;
 	}
 
+	/** The project file name, which can differ from the program's own name after an import. */
+	public static String nameOf(Program program) {
+		DomainFile df = program.getDomainFile();
+		return df != null ? df.getName() : program.getName();
+	}
+
 	public static boolean matches(Program program, String selector) {
 		String sel = selector.trim();
-		if (program.getName().equals(sel)) {
+		if (nameOf(program).equals(sel) || program.getName().equals(sel)) {
 			return true;
 		}
 		String path = pathOf(program);
@@ -39,7 +45,7 @@ public final class ProgramSelectors {
 	}
 
 	public static ProgramSummary summary(Program program, boolean open, boolean current) {
-		return new ProgramSummary(program.getName(), pathOf(program), open, current,
+		return new ProgramSummary(nameOf(program), pathOf(program), open, current,
 			program.getLanguageID().toString());
 	}
 

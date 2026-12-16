@@ -87,6 +87,16 @@ public class GuiProgramProvider implements ProgramProvider {
 		return program;
 	}
 
+	@Override
+	public PluginTool getTool() {
+		return tool;
+	}
+
+	@Override
+	public Project getProject() {
+		return tool.getProject();
+	}
+
 	private ProgramManager requireProgramManager() {
 		ProgramManager pm = tool.getService(ProgramManager.class);
 		if (pm == null) {

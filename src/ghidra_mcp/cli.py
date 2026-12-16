@@ -85,6 +85,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="Open the project read-only (automatic when another process holds its lock)",
     )
     headless.add_argument(
+        "--scripts-dir",
+        type=Path,
+        action="append",
+        help="Extra Ghidra script directory for run_script and import post-scripts "
+        "(repeatable; default: the checkout's scripts/)",
+    )
+    headless.add_argument(
+        "--pdb-cache",
+        type=Path,
+        help="Symbol-server style PDB cache used by import_program "
+        "(default: <Ghidra user settings>/symbols)",
+    )
+    headless.add_argument(
         "--no-analyze", action="store_true", help="Skip auto-analysis of the program"
     )
     save = headless.add_mutually_exclusive_group()
@@ -182,6 +195,8 @@ def run_headless(args: argparse.Namespace) -> None:
         compiler=args.compiler,
         program=args.program,
         read_only=args.read_only,
+        scripts_dirs=args.scripts_dir or [],
+        pdb_cache=args.pdb_cache,
     )
     backend = DeferredBackend(args.connect_timeout, args.timeout, args.ready_timeout)
     session = HeadlessSession(options, backend)

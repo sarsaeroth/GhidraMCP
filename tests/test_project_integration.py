@@ -144,3 +144,136 @@ def test_locked_project_falls_back_to_read_only(project_dir, project):
             )
     finally:
         session.close()
+
+
+def test_project_status_and_list_projects(project):
+    status = call(project, "project_status")
+    assert status["mode"] == "headless" and status["project"] == PROJECT
+    assert not status["read_only"]
+    projects = call_list(project, "list_projects")
+    assert any(p["name"] == PROJECT and p["locked"] for p in projects), projects
+
+
+def test_import_program_with_findcrypt(project):
+    result = call(
+        project,
+        "import_program",
+        binary_path=str(FIXTURES / ELF),
+        folder="/imported",
+        name="again.elf",
+    )
+    assert result["path"] == "/imported/again.elf"
+    assert result["analyzed"] and result["function_count"] > 0
+    assert result["pdb"] is None  # ELF: no PDB
+    findcrypt = result["post_scripts"][0]
+    assert findcrypt["script"] == "FindCryptConstants.java"
+    assert findcrypt["succeeded"], findcrypt["error"]
+    assert "FindCryptConstants" in findcrypt["output"]
+    info = call(project, "get_program_info", program="/imported/again.elf")
+    assert info["project_path"] == "/imported/again.elf"
+    assert "again.elf" in {p["name"] for p in call_list(project, "list_programs")}
+    with pytest.raises(ToolError, match="NAME_CONFLICT"):
+        asyncio.run(
+            project.call_tool(
+                "import_program",
+                {"binary_path": str(FIXTURES / ELF), "folder": "/imported", "name": "again.elf"},
+            )
+        )
+    redone = call(
+        project,
+        "import_program",
+        binary_path=str(FIXTURES / ELF),
+        folder="/imported",
+        name="again.elf",
+        overwrite=True,
+        analyze=False,
+        run_findcrypt=False,
+    )
+    assert not redone["analyzed"] and redone["post_scripts"] == []
+
+
+def test_missing_post_script_is_reported(project):
+    result = call(
+        project,
+        "import_program",
+        binary_path=str(FIXTURES / ELF),
+        name="noscript.elf",
+        analyze=False,
+        run_findcrypt=False,
+        post_scripts=["NoSuchScript.java"],
+    )
+    run = result["post_scripts"][0]
+    assert not run["succeeded"] and "not found" in run["error"].lower()
+
+
+JAVA_SCRIPT = """
+import ghidra.app.script.GhidraScript;
+
+public class McpProbe extends GhidraScript {
+    @Override
+    protected void run() throws Exception {
+        println("program=" + currentProgram.getName());
+        println("args=" + String.join(",", getScriptArgs()));
+        createLabel(currentProgram.getMinAddress(), "probe_label", true);
+    }
+}
+"""
+
+
+def test_run_java_script_body(project):
+    run = call(project, "run_script", body=JAVA_SCRIPT, args=["a", "b"], program=ELF)
+    assert run["succeeded"], run["error"]
+    assert f"program={ELF}" in run["output"] and "args=a,b" in run["output"]
+    found = call(project, "search_memory", pattern="00", program=ELF, limit=1)["items"]
+    assert found  # the program is still usable after the script ran
+
+
+def test_run_script_errors(project):
+    bad = call(project, "run_script", body=JAVA_SCRIPT.replace("println(", "nope("), program=ELF)
+    assert not bad["succeeded"] and bad["error"]
+    with pytest.raises(ToolError, match="NOT_FOUND"):
+        asyncio.run(project.call_tool("run_script", {"script": "NoSuchScript.java"}))
+    with pytest.raises(ToolError, match="MISSING_PARAMETER"):
+        asyncio.run(project.call_tool("run_script", {}))
+
+
+def test_list_scripts_includes_checkout_scripts(project):
+    names = {s["name"] for s in call_list(project, "list_scripts", filter="findcrypt")}
+    assert "FindCryptConstants.java" in names
+
+
+def test_find_cached_pdb_matches_guid_and_age(project, tmp_path):
+    import jpype
+
+    importer = jpype.JClass("com.lauriewired.ghidramcp.headless.ProjectImporter")
+    guid = "1A2B3C4D-0000-1111-2222-333344445555"
+    good = tmp_path / "foo.pdb" / "1A2B3C4D00001111222233334444555511" / "foo.pdb"
+    other = tmp_path / "foo.pdb" / "FFFFFFFF00001111222233334444555511" / "foo.pdb"
+    for p in (good, other):
+        p.parent.mkdir(parents=True)
+        p.write_bytes(b"pdb")
+    found = importer.findCachedPdb(
+        jpype.JClass("java.io.File")(str(tmp_path)), "C:\\build\\Foo.PDB", guid, 0x11
+    )
+    assert found is not None and str(found.getPath()) == str(good)
+    assert (
+        importer.findCachedPdb(jpype.JClass("java.io.File")(str(tmp_path)), "foo.pdb", guid, 0x12)
+        is None
+    )
+
+
+def test_run_python_script_body(project):
+    try:
+        run = call(
+            project,
+            "run_script",
+            type="python",
+            program=ELF,
+            body="print('py=' + currentProgram.getName())",
+        )
+    except ToolError as e:
+        if "No script provider" in str(e):
+            pytest.skip("PyGhidra script provider not available")
+        raise
+    assert run["succeeded"], run["error"]
+    assert f"py={ELF}" in run["output"]

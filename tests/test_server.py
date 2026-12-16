@@ -39,8 +39,13 @@ def test_backend_error_becomes_tool_error(fake_backend):
 
 
 def test_structured_result_is_passed_through(fake_backend):
-    page = {"items": [{"name": "main", "address": "00401000"}], "offset": 0, "limit": 100,
-            "total": 1, "has_more": False}
+    page = {
+        "items": [{"name": "main", "address": "00401000"}],
+        "offset": 0,
+        "limit": 100,
+        "total": 1,
+        "has_more": False,
+    }
     fake_backend.ok("/functions", page)
     mcp = create_server(GhidraBackend(fake_backend.url))
     assert call(mcp, "list_functions", filter="ma") == page
@@ -48,8 +53,16 @@ def test_structured_result_is_passed_through(fake_backend):
 
 
 def test_list_methods_is_alias_returning_names(fake_backend):
-    fake_backend.ok("/functions", {"items": [{"name": "a", "address": "1"}, {"name": "b", "address": "2"}],
-                                   "offset": 0, "limit": 100, "total": 2, "has_more": False})
+    fake_backend.ok(
+        "/functions",
+        {
+            "items": [{"name": "a", "address": "1"}, {"name": "b", "address": "2"}],
+            "offset": 0,
+            "limit": 100,
+            "total": 2,
+            "has_more": False,
+        },
+    )
     mcp = create_server(GhidraBackend(fake_backend.url))
     assert call(mcp, "list_methods") == {"result": ["a", "b"]}
 
@@ -60,7 +73,16 @@ def test_rename_variable_requires_function_identity():
         asyncio.run(mcp.call_tool("rename_variable", {"old_name": "a", "new_name": "b"}))
 
 
-GLOBAL_TOOLS = {"list_programs", "select_program", "open_program", *GUI_ONLY_TOOLS}
+GLOBAL_TOOLS = {
+    "list_programs",
+    "select_program",
+    "open_program",
+    "project_status",
+    "list_scripts",
+    "import_program",
+    "list_projects",
+    *GUI_ONLY_TOOLS,
+}
 
 
 def tool_schemas(mcp) -> dict[str, dict]:
@@ -69,7 +91,9 @@ def tool_schemas(mcp) -> dict[str, dict]:
 
 def test_every_program_tool_accepts_program():
     schemas = tool_schemas(create_server(GhidraBackend()))
-    missing = [n for n, s in schemas.items() if n not in GLOBAL_TOOLS and "program" not in s["properties"]]
+    missing = [
+        n for n, s in schemas.items() if n not in GLOBAL_TOOLS and "program" not in s["properties"]
+    ]
     assert not missing
 
 
@@ -88,3 +112,18 @@ def test_select_program_sends_selector(fake_backend):
     assert call(mcp, "select_program", program="a.dll")["current"] is True
     assert fake_backend.requests[-1][:2] == ("POST", "/select_program")
     assert fake_backend.requests[-1][2] == {"selector": "a.dll"}
+
+
+def test_project_tools_only_with_project_capability():
+    gui = tool_names(create_server(GhidraBackend(), capabilities={"gui_context"}))
+    assert "import_program" not in gui and "run_script" in gui
+    headless = tool_names(create_server(GhidraBackend(), capabilities={"project"}))
+    assert {"import_program", "list_projects"} <= headless
+
+
+def test_run_script_sends_args_as_lines(fake_backend):
+    fake_backend.ok("/run_script", {"succeeded": True})
+    mcp = create_server(GhidraBackend(fake_backend.url))
+    call(mcp, "run_script", script="X.java", args=["a b", "c"])
+    params = fake_backend.requests[-1][2]
+    assert params["args"] == "a b\nc" and params["type"] == "java"

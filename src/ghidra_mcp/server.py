@@ -326,6 +326,6 @@ def create_server(
         clears it."""
         return post("set_disassembly_comment", program, address=address, comment=comment)
 
-    register_extended_tools(mcp, backend)
+    register_extended_tools(mcp, backend, capabilities)
 
     return mcp

@@ -1,5 +1,6 @@
 package com.lauriewired.ghidramcp.headless;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -7,13 +8,17 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
 
+import com.lauriewired.ghidramcp.core.ExtModel.ImportRequest;
+import com.lauriewired.ghidramcp.core.ExtModel.ImportResult;
 import com.lauriewired.ghidramcp.core.ExtModel.ProgramSummary;
+import com.lauriewired.ghidramcp.core.ExtModel.ProjectStatus;
 import com.lauriewired.ghidramcp.core.McpException;
 import com.lauriewired.ghidramcp.core.ProgramProvider;
 import com.lauriewired.ghidramcp.core.ProgramSelectors;
 
 import ghidra.framework.model.DomainFile;
 import ghidra.framework.model.DomainObject;
+import ghidra.framework.model.Project;
 import ghidra.framework.model.ProjectData;
 import ghidra.program.model.listing.Program;
 import ghidra.util.Msg;
@@ -30,15 +35,67 @@ public class ProjectProgramProvider implements ProgramProvider {
 	public static final String CAP_PROJECT = "project";
 
 	private final ProjectData data;
+	private final Project project;
+	private final String projectName;
 	private final boolean readOnly;
 	private final boolean save;
+	private final List<File> scriptDirs;
+	private final File pdbCache;
 	private final Map<String, Program> open = new LinkedHashMap<>();
 	private volatile String currentPath;
 
-	public ProjectProgramProvider(ProjectData data, boolean readOnly, boolean save) {
+	/**
+	 * @param project the open project, or null when only read-only project data is available
+	 * @param pdbCache symbol-server style PDB cache for imports, or null for Ghidra's default
+	 */
+	public ProjectProgramProvider(ProjectData data, Project project, String projectName,
+			boolean readOnly, boolean save, List<File> scriptDirs, File pdbCache) {
 		this.data = data;
-		this.readOnly = readOnly;
-		this.save = save && !readOnly;
+		this.project = project;
+		this.projectName = projectName;
+		this.readOnly = readOnly || project == null;
+		this.save = save && !this.readOnly;
+		this.scriptDirs = List.copyOf(scriptDirs);
+		this.pdbCache = pdbCache;
+	}
+
+	@Override
+	public Project getProject() {
+		return readOnly ? null : project;
+	}
+
+	@Override
+	public List<File> scriptDirectories() {
+		return scriptDirs;
+	}
+
+	@Override
+	public ProjectStatus projectStatus() {
+		Program current = getProgram();
+		return new ProjectStatus(mode(), projectName,
+			data.getProjectLocator().getProjectDir().getPath(), readOnly,
+			current != null ? ProgramSelectors.pathOf(current) : null, getOpenPrograms().size());
+	}
+
+	@Override
+	public ImportResult importProgram(ImportRequest request) {
+		if (readOnly) {
+			throw new McpException("READ_ONLY", 409,
+				"Cannot import: the project is open read-only");
+		}
+		return ProjectImporter.importProgram(project, this, request,
+			pdbCache != null ? pdbCache : ProjectImporter.defaultPdbCache());
+	}
+
+	/** Releases a cached program (before its file is deleted or replaced). */
+	synchronized void forget(String path) {
+		Program program = open.remove(path);
+		if (program != null) {
+			if (path.equals(currentPath)) {
+				currentPath = null;
+			}
+			program.release(this);
+		}
 	}
 
 	public ProjectData getProjectData() {
