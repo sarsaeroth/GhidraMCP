@@ -1,0 +1,433 @@
+From: cerg maintenance
+Subject: [PATCH] multi-agent program isolation: per-call `program` kwarg + lock
+
+Problem: the bridge keeps a single global current-program (set by
+select_program). When multiple clients (e.g. parallel sub-agents) drive the
+bridge concurrently, their select_program calls race and an operating tool can
+run against the WRONG program -- silently returning another binary's data.
+
+Fix: add a `with_program` decorator applied to every program-operating tool.
+It serializes program-bound calls on a re-entrant _program_lock and adds an
+optional `program` keyword: when a caller passes program="/foo.dll", that
+program is selected and the whole call runs under the lock, so a concurrent
+client cannot re-select mid-call. program=None preserves the legacy sticky
+select_program behavior exactly (fully backward compatible). select_program
+itself now also takes the lock.
+
+Usage: multi-agent callers should pass program= on every operating call, e.g.
+  decompile_function(name="X", program="/crypt32.dll")
+instead of relying on a prior select_program (which races under concurrency).
+
+Note: requires the running FastMCP to honor the augmented __signature__ so the
+`program` kwarg appears in each tool's schema; validate after a bridge restart.
+Even if the kwarg is not advertised, the lock still serializes calls (no
+behavior regression).
+---
+--- a/bridge_pyghidra.py
++++ b/bridge_pyghidra.py
+@@ -128,6 +128,49 @@
+     logger.info(f"Selected program: {path}")
+ 
+ 
++# ── Multi-agent program isolation ──────────────────────
++# The bridge keeps a single global "current program". When multiple clients
++# (e.g. parallel sub-agents) drive the bridge concurrently, their select_program
++# calls race and an operating tool can run against the wrong program. The
++# @with_program decorator makes program selection per-call and atomic: it
++# serializes program-bound tool calls on _program_lock and, when a caller passes
++# program="/foo.dll", selects that program for the duration of the call.
++# program=None preserves the legacy sticky-selection behavior exactly, so the
++# change is fully backward compatible.
++import threading as _threading
++import functools as _functools
++import inspect as _inspect
++
++_program_lock = _threading.RLock()
++
++
++def with_program(fn):
++    """Serialize a program-bound tool call and optionally select its program.
++
++    Adds an optional ``program`` keyword to the tool: when provided, the named
++    program is selected and the whole call runs under _program_lock so a
++    concurrent client cannot re-select mid-call. Without it, behavior is
++    unchanged (operates on the current sticky selection)."""
++    @_functools.wraps(fn)
++    def wrapper(*args, program=None, **kwargs):
++        with _program_lock:
++            if program is not None:
++                _select_program(program)
++            return fn(*args, **kwargs)
++    # Advertise `program` in the signature so FastMCP includes it in the schema.
++    try:
++        sig = _inspect.signature(fn)
++        params = list(sig.parameters.values())
++        if not any(p.name == "program" for p in params):
++            params.append(_inspect.Parameter(
++                "program", _inspect.Parameter.KEYWORD_ONLY,
++                default=None, annotation=Optional[str]))
++        wrapper.__signature__ = sig.replace(parameters=params)
++    except (ValueError, TypeError):
++        pass
++    return wrapper
++
++
+ # ── Program management (new tools not in HTTP bridge) ─────────────────
+ 
+ @mcp.tool()
+@@ -159,8 +202,9 @@
+         path: Project path of the program (e.g. "/crypt32.dll" or "crypt32.dll").
+     """
+     try:
+-        _select_program(path)
+-        return f"Selected: {_program_path} ({_program.getName()})"
++        with _program_lock:
++            _select_program(path)
++            return f"Selected: {_program_path} ({_program.getName()})"
+     except Exception as e:
+         return f"Error selecting program: {e}"
+ 
+@@ -193,6 +237,7 @@
+ # ── Listing tools ─────────────────────────────────────────────────────
+ 
+ @mcp.tool()
++@with_program
+ def list_methods(offset: int = 0, limit: int = 100) -> list:
+     """
+     List all function names in the program with pagination.
+@@ -204,6 +249,7 @@
+ 
+ 
+ @mcp.tool()
++@with_program
+ def list_functions() -> list:
+     """
+     List all functions (address + name + signature) in the program.
+@@ -214,6 +260,7 @@
+ 
+ 
+ @mcp.tool()
++@with_program
+ def list_classes(offset: int = 0, limit: int = 100) -> list:
+     """
+     List all namespace/class names in the program with pagination.
+@@ -230,6 +277,7 @@
+ 
+ 
+ @mcp.tool()
++@with_program
+ def list_namespaces(offset: int = 0, limit: int = 100) -> list:
+     """
+     List all non-global namespaces in the program with pagination.
+@@ -246,6 +294,7 @@
+ 
+ 
+ @mcp.tool()
++@with_program
+ def list_segments(offset: int = 0, limit: int = 100) -> list:
+     """
+     List all memory segments in the program with pagination.
+@@ -265,6 +314,7 @@
+ 
+ 
+ @mcp.tool()
++@with_program
+ def list_imports(offset: int = 0, limit: int = 100) -> list:
+     """
+     List imported symbols in the program with pagination.
+@@ -279,6 +329,7 @@
+ 
+ 
+ @mcp.tool()
++@with_program
+ def list_exports(offset: int = 0, limit: int = 100) -> list:
+     """
+     List exported functions/symbols with pagination.
+@@ -293,6 +344,7 @@
+ 
+ 
+ @mcp.tool()
++@with_program
+ def list_data_items(offset: int = 0, limit: int = 100) -> list:
+     """
+     List defined data labels and their values with pagination.
+@@ -309,6 +361,7 @@
+ 
+ 
+ @mcp.tool()
++@with_program
+ def list_strings(offset: int = 0, limit: int = 2000, filter: str = None) -> list:
+     """
+     List all defined strings in the program with their addresses.
+@@ -328,6 +381,7 @@
+ # ── Search ────────────────────────────────────────────────────────────
+ 
+ @mcp.tool()
++@with_program
+ def search_functions_by_name(query: str, offset: int = 0, limit: int = 100) -> list:
+     """
+     Search for functions whose name contains the given substring.
+@@ -342,6 +396,7 @@
+ 
+ 
+ @mcp.tool()
++@with_program
+ def search_memory(pattern: str, start: str = None, end: str = None, max_results: int = 100) -> str:
+     """
+     Search memory for a hex byte pattern. Supports wildcards with '??'.
+@@ -400,6 +455,7 @@
+ # ── Function resolution ───────────────────────────────────────────────
+ 
+ @mcp.tool()
++@with_program
+ def get_function_by_address(address: str) -> str:
+     """
+     Get the function containing the given address.
+@@ -417,6 +473,7 @@
+ 
+ 
+ @mcp.tool()
++@with_program
+ def get_current_address() -> str:
+     """
+     Headless mode: returns the program entry point (GUI cursor unavailable).
+@@ -427,6 +484,7 @@
+ 
+ 
+ @mcp.tool()
++@with_program
+ def get_current_function() -> str:
+     """
+     Headless mode: returns the first function in the program.
+@@ -442,6 +500,7 @@
+ # ── Decompilation & disassembly ───────────────────────────────────────
+ 
+ @mcp.tool()
++@with_program
+ def decompile_function(name: str) -> str:
+     """
+     Decompile a function by name. Returns C-like pseudocode.
+@@ -459,6 +518,7 @@
+ 
+ 
+ @mcp.tool()
++@with_program
+ def decompile_function_by_address(address: str) -> str:
+     """
+     Decompile the function at or containing the given address.
+@@ -486,6 +546,7 @@
+ 
+ 
+ @mcp.tool()
++@with_program
+ def disassemble_function(address: str) -> list:
+     """
+     Get assembly listing for the function at the given address.
+@@ -515,6 +576,7 @@
+ # ── Rename & annotate (write operations — need transactions) ──────────
+ 
+ @mcp.tool()
++@with_program
+ def rename_function(old_name: str, new_name: str) -> str:
+     """Rename a function by its current name."""
+     _ensure_program()
+@@ -533,6 +595,7 @@
+ 
+ 
+ @mcp.tool()
++@with_program
+ def rename_function_by_address(function_address: str, new_name: str) -> str:
+     """Rename a function by its entry address."""
+     _ensure_program()
+@@ -552,6 +615,7 @@
+ 
+ 
+ @mcp.tool()
++@with_program
+ def rename_data(address: str, new_name: str) -> str:
+     """Rename a data label at the specified address."""
+     _ensure_program()
+@@ -571,6 +635,7 @@
+ 
+ 
+ @mcp.tool()
++@with_program
+ def rename_variable(function_name: str, old_name: str, new_name: str) -> str:
+     """Rename a local variable within a function."""
+     _ensure_program()
+@@ -593,6 +658,7 @@
+ 
+ 
+ @mcp.tool()
++@with_program
+ def set_decompiler_comment(address: str, comment: str) -> str:
+     """Set a pre-comment for the given address (appears in decompiler output)."""
+     _ensure_program()
+@@ -610,6 +676,7 @@
+ 
+ 
+ @mcp.tool()
++@with_program
+ def set_disassembly_comment(address: str, comment: str) -> str:
+     """Set an EOL comment for the given address (appears in disassembly listing)."""
+     _ensure_program()
+@@ -627,6 +694,7 @@
+ 
+ 
+ @mcp.tool()
++@with_program
+ def set_function_prototype(function_address: str, prototype: str) -> str:
+     """Set a function's prototype from a C-style declaration string."""
+     _ensure_program()
+@@ -654,6 +722,7 @@
+ 
+ 
+ @mcp.tool()
++@with_program
+ def set_local_variable_type(function_address: str, variable_name: str, new_type: str) -> str:
+     """Set a local variable's type by name."""
+     _ensure_program()
+@@ -687,6 +756,7 @@
+ # ── Cross-references ──────────────────────────────────────────────────
+ 
+ @mcp.tool()
++@with_program
+ def get_xrefs_to(address: str, offset: int = 0, limit: int = 100) -> list:
+     """Get all references to the specified address."""
+     _ensure_program()
+@@ -702,6 +772,7 @@
+ 
+ 
+ @mcp.tool()
++@with_program
+ def get_xrefs_from(address: str, offset: int = 0, limit: int = 100) -> list:
+     """Get all references from the specified address."""
+     _ensure_program()
+@@ -717,6 +788,7 @@
+ 
+ 
+ @mcp.tool()
++@with_program
+ def get_function_xrefs(name: str, offset: int = 0, limit: int = 100) -> list:
+     """Get all references to a function by name."""
+     _ensure_program()
+@@ -772,6 +844,7 @@
+ 
+ 
+ @mcp.tool()
++@with_program
+ def get_callers(name: str, depth: int = 1) -> str:
+     """Get functions that call the named function."""
+     _ensure_program()
+@@ -789,6 +862,7 @@
+ 
+ 
+ @mcp.tool()
++@with_program
+ def get_callees(name: str, depth: int = 1) -> str:
+     """Get functions called by the named function."""
+     _ensure_program()
+@@ -806,6 +880,7 @@
+ 
+ 
+ @mcp.tool()
++@with_program
+ def get_call_graph(name: str, depth: int = 3) -> str:
+     """Get both callers and callees for a function."""
+     _ensure_program()
+@@ -817,6 +892,7 @@
+ # ── Data types ────────────────────────────────────────────────────────
+ 
+ @mcp.tool()
++@with_program
+ def list_data_types(category: str = None, offset: int = 0, limit: int = 100) -> list:
+     """List data types in the program, optionally filtered by category."""
+     _ensure_program()
+@@ -838,6 +914,7 @@
+ 
+ 
+ @mcp.tool()
++@with_program
+ def get_data_type(name: str) -> str:
+     """Get detailed info about a data type."""
+     _ensure_program()
+@@ -877,6 +954,7 @@
+ 
+ 
+ @mcp.tool()
++@with_program
+ def apply_data_type(address: str, type_name: str) -> str:
+     """Apply a data type at a given address."""
+     _ensure_program()
+@@ -897,6 +975,7 @@
+ 
+ # Struct/enum creation — less commonly used; provide basic implementations.
+ @mcp.tool()
++@with_program
+ def create_struct(name: str, category: str = None, size: int = 0) -> str:
+     """Create a new struct data type."""
+     _ensure_program()
+@@ -910,6 +989,7 @@
+ 
+ 
+ @mcp.tool()
++@with_program
+ def add_struct_field(struct_name: str, field_name: str, field_type: str,
+                      offset: int = -1, comment: str = None) -> str:
+     """Add a field to an existing struct."""
+@@ -930,6 +1010,7 @@
+ 
+ 
+ @mcp.tool()
++@with_program
+ def create_enum(name: str, category: str = None, size: int = 4) -> str:
+     """Create a new enum data type."""
+     _ensure_program()
+@@ -943,6 +1024,7 @@
+ 
+ 
+ @mcp.tool()
++@with_program
+ def add_enum_member(enum_name: str, member_name: str, value: str) -> str:
+     """Add a member to an existing enum."""
+     _ensure_program()
+@@ -959,6 +1041,7 @@
+ # ── Memory / patching ─────────────────────────────────────────────────
+ 
+ @mcp.tool()
++@with_program
+ def read_bytes(address: str, length: int = 16) -> str:
+     """Read bytes from program memory as a hex dump."""
+     _ensure_program()
+@@ -980,6 +1063,7 @@
+ 
+ 
+ @mcp.tool()
++@with_program
+ def patch_bytes(address: str, hex_bytes: str) -> str:
+     """Write hex bytes at a given address."""
+     _ensure_program()
+@@ -1003,6 +1087,7 @@
+ 
+ 
+ @mcp.tool()
++@with_program
+ def assemble(address: str, instruction: str) -> str:
+     """Assemble an instruction and write it at the given address."""
+     _ensure_program()
+@@ -1023,6 +1108,7 @@
+ # ── Analysis control ──────────────────────────────────────────────────
+ 
+ @mcp.tool()
++@with_program
+ def analysis_status() -> str:
+     """Return analysis state and function count."""
+     _ensure_program()
+@@ -1034,6 +1120,7 @@
+ 
+ 
+ @mcp.tool()
++@with_program
+ def reanalyze(start: str = None, end: str = None) -> str:
+     """Run auto-analysis on the current program (full program if no range)."""
+     _ensure_program()

@@ -1,0 +1,88 @@
+From: cerg maintenance
+Subject: [PATCH] import_into_master: apply cached PDB before analysis + fix
+ post-analysis save (cancelled-monitor bug)
+
+Two fixes to the in-process import_into_master tool:
+
+1. Apply a cached PDB (Microsoft symbol-server cache layout, as populated by
+   fetch_pdbs.py) BEFORE auto-analysis, so PdbUniversalAnalyzer names
+   functions. Ghidra's auto-discovery does not search that cache; this ports
+   scripts/SetPdbFromCache.java into the in-process import path.
+
+2. Fix the post-analysis save: the code cancelled the task monitor to stop
+   its timeout timer and then reused that cancelled monitor for
+   getDomainFile().save(monitor), which throws CancelledException every time
+   -- so analyzed state never reached disk. Save with a fresh
+   TaskMonitor.DUMMY instead.
+---
+--- a/bridge_pyghidra.py
++++ b/bridge_pyghidra.py
+@@ -1189,13 +1189,53 @@
+             try:
+                 mgr = AutoAnalysisManager.getAnalysisManager(program)
+                 mgr.initializeOptions()
++                # Apply a cached PDB (MS symbol-server layout) BEFORE analysis so
++                # PdbUniversalAnalyzer names functions. Ghidra's auto-discovery
++                # does not search the fetch_pdbs.py cache, so point the analyzers
++                # at the file explicitly (in-process port of SetPdbFromCache.java).
++                pdb_note = ""
++                try:
++                    cache_root = os.path.expanduser(
++                        "~/.config/ghidra/ghidra_12.0.4_PUBLIC/symbols")
++                    _nm = program.getName()
++                    if _nm.startswith("/"):
++                        _nm = _nm[1:]
++                    _stem = _nm.rsplit(".", 1)[0] if "." in _nm else _nm
++                    _pdb_name = _stem + ".pdb"
++                    _pdb_dir = None
++                    if os.path.isdir(cache_root):
++                        for _d in os.listdir(cache_root):
++                            if (_d.lower() == _pdb_name.lower()
++                                    and os.path.isdir(os.path.join(cache_root, _d))):
++                                _pdb_dir = os.path.join(cache_root, _d)
++                                _pdb_name = _d  # on-disk casing
++                                break
++                    _pdb_path = None
++                    if _pdb_dir is not None:
++                        for _key in os.listdir(_pdb_dir):
++                            _cand = os.path.join(_pdb_dir, _key, _pdb_name)
++                            if os.path.isfile(_cand):
++                                _pdb_path = _cand
++                                break
++                    if _pdb_path is not None:
++                        from java.io import File as JFile2
++                        from ghidra.app.plugin.core.analysis import (
++                            PdbUniversalAnalyzer, PdbAnalyzer)
++                        _jf = JFile2(_pdb_path)
++                        PdbUniversalAnalyzer.setPdbFileOption(program, _jf)
++                        PdbAnalyzer.setPdbFileOption(program, _jf)
++                        pdb_note = f" | pdb applied: {os.path.basename(_pdb_path)}"
++                    else:
++                        pdb_note = " | pdb: no cache hit"
++                except Exception as _pe:
++                    pdb_note = f" | pdb-apply error: {_pe}"
+                 mgr.reAnalyzeAll(None)
+                 # Note: yielding to analysis is synchronous here
+                 mgr.startAnalysis(monitor, True)
+                 if not monitor.isCancelled():
+                     monitor.cancel()  # release timer
+                 GhidraProgramUtilities.markProgramAnalyzed(program)
+-                analysis_log = "auto-analysis complete"
++                analysis_log = "auto-analysis complete" + pdb_note
+             finally:
+                 GhidraScriptUtil.releaseBundleHostReference()
+         except Exception as e:
+@@ -1207,8 +1247,12 @@
+         # Save analyzed state back to project.
+         # Program/DomainObject has no save(String, monitor); must go through
+         # the DomainFile to persist analyzed state to disk.
++        # NB: use a fresh DUMMY monitor — `monitor` was cancelled above to stop
++        # its timeout timer, and reusing a cancelled monitor makes save() throw
++        # CancelledException (analyzed state then never reaches disk).
+         try:
+-            program.getDomainFile().save(monitor)
++            from ghidra.util.task import TaskMonitor as _TaskMonitor
++            program.getDomainFile().save(_TaskMonitor.DUMMY)
+         except Exception as e:
+             analysis_log += f" (save failed: {e})"
+     except Exception as e:

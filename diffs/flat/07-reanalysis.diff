@@ -1,0 +1,139 @@
+diff --git a/bridge_mcp_ghidra.py b/bridge_mcp_ghidra.py
+index c492562..1676f77 100644
+--- a/bridge_mcp_ghidra.py
++++ b/bridge_mcp_ghidra.py
+@@ -287,6 +287,32 @@ def list_strings(offset: int = 0, limit: int = 2000, filter: str = None) -> list
+         params["filter"] = filter
+     return safe_get("strings", params)
+ 
++@mcp.tool()
++def reanalyze(start: str = None, end: str = None) -> str:
++    """
++    Trigger Ghidra's auto-analysis on the current program.
++    Useful after patching bytes, defining new types, or creating functions.
++
++    Args:
++        start: Start address of range to reanalyze (omit for full program).
++        end: End address of range to reanalyze (omit for full program).
++    """
++    params = {}
++    if start:
++        params["start"] = start
++    if end:
++        params["end"] = end
++    return "\n".join(safe_get("reanalyze", params))
++
++
++@mcp.tool()
++def analysis_status() -> str:
++    """
++    Get the current analysis status of the program (analyzing, function count, etc.)
++    """
++    return "\n".join(safe_get("analysis_status"))
++
++
+ def main():
+     parser = argparse.ArgumentParser(description="MCP server for Ghidra")
+     parser.add_argument("--ghidra-server", type=str, default=DEFAULT_GHIDRA_SERVER,
+diff --git a/src/main/java/com/lauriewired/GhidraMCPPlugin.java b/src/main/java/com/lauriewired/GhidraMCPPlugin.java
+index 88583ba..5122dcc 100644
+--- a/src/main/java/com/lauriewired/GhidraMCPPlugin.java
++++ b/src/main/java/com/lauriewired/GhidraMCPPlugin.java
+@@ -21,6 +21,7 @@ import ghidra.app.decompiler.DecompileResults;
+ import ghidra.app.plugin.PluginCategoryNames;
+ import ghidra.app.services.CodeViewerService;
+ import ghidra.app.services.ProgramManager;
++import ghidra.app.plugin.core.analysis.AutoAnalysisManager;
+ import ghidra.app.util.PseudoDisassembler;
+ import ghidra.app.cmd.function.SetVariableNameCmd;
+ import ghidra.program.model.symbol.SourceType;
+@@ -341,6 +342,18 @@ public class GhidraMCPPlugin extends Plugin {
+             sendResponse(exchange, listDefinedStrings(offset, limit, filter));
+         });
+ 
++        // ── Reanalysis ───────────────────────────────────────────────────
++        server.createContext("/reanalyze", exchange -> {
++            Map<String, String> qparams = parseQueryParams(exchange);
++            String startAddr = qparams.get("start");
++            String endAddr = qparams.get("end");
++            sendResponse(exchange, triggerReanalysis(startAddr, endAddr));
++        });
++
++        server.createContext("/analysis_status", exchange -> {
++            sendResponse(exchange, getAnalysisStatus());
++        });
++
+         server.setExecutor(null);
+         new Thread(() -> {
+             try {
+@@ -1527,6 +1540,70 @@ public class GhidraMCPPlugin extends Plugin {
+         return null;
+     }
+ 
++    // ----------------------------------------------------------------------------------
++    // Reanalysis
++    // ----------------------------------------------------------------------------------
++
++    private String triggerReanalysis(String startAddrStr, String endAddrStr) {
++        Program program = getCurrentProgram();
++        if (program == null) return "No program loaded";
++
++        try {
++            AutoAnalysisManager mgr = AutoAnalysisManager.getAnalysisManager(program);
++
++            if (startAddrStr != null && !startAddrStr.isEmpty() &&
++                endAddrStr != null && !endAddrStr.isEmpty()) {
++                Address start = program.getAddressFactory().getAddress(startAddrStr);
++                Address end = program.getAddressFactory().getAddress(endAddrStr);
++                ghidra.program.model.address.AddressSet addrSet =
++                    new ghidra.program.model.address.AddressSet(start, end);
++                mgr.reAnalyzeAll(addrSet);
++                return String.format("Reanalysis triggered for range %s - %s", start, end);
++            } else {
++                mgr.reAnalyzeAll(program.getMemory());
++                return "Full reanalysis triggered for entire program";
++            }
++        } catch (Exception e) {
++            return "Error triggering reanalysis: " + e.getMessage();
++        }
++    }
++
++    private String getAnalysisStatus() {
++        Program program = getCurrentProgram();
++        if (program == null) return "No program loaded";
++
++        try {
++            AutoAnalysisManager mgr = AutoAnalysisManager.getAnalysisManager(program);
++            boolean analyzing = mgr.isAnalyzing();
++
++            String analyzingStr;
++            if (analyzing) {
++                analyzingStr = "YES (in progress)";
++            } else {
++                analyzingStr = "NO (idle)";
++            }
++
++            StringBuilder sb = new StringBuilder();
++            sb.append("Program: ").append(program.getName()).append("\n");
++            sb.append("Analyzing: ").append(analyzingStr).append("\n");
++            sb.append("Functions: ").append(program.getFunctionManager().getFunctionCount()).append("\n");
++            sb.append("Symbols: ").append(program.getSymbolTable().getNumSymbols()).append("\n");
++
++            long totalBytes = 0;
++            int blocks = 0;
++            for (MemoryBlock block : program.getMemory().getBlocks()) {
++                totalBytes += block.getSize();
++                blocks++;
++            }
++            sb.append("Memory blocks: ").append(blocks).append("\n");
++            sb.append("Total memory: ").append(totalBytes).append(" bytes\n");
++
++            return sb.toString();
++        } catch (Exception e) {
++            return "Error getting analysis status: " + e.getMessage();
++        }
++    }
++
+     // ----------------------------------------------------------------------------------
+     // Utility: parse query params, parse post params, pagination, etc.
+     // ----------------------------------------------------------------------------------
