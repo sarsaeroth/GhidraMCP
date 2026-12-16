@@ -1,69 +1,57 @@
-# GhidraMCP (bridge_pyghidra.py) — changelog
+# Changelog (fork)
 
-Changes to the in-process pyghidra bridge. Each entry: the problem it fixes or
-the capability it adds, and how to use it. Patch files are under `patches/`.
+Changes on top of upstream LaurieWired/GhidraMCP 2.0 (`a9532d0`). The fork previously carried a
+monolithic plugin and a separate `bridge_pyghidra.py`; both were replaced when it moved onto
+upstream's 2.0 structure (branch `port-upstream`, December 2026).
 
-## Multi-agent program isolation — `program=` kwarg + lock
-Patch: `patches/0003-multi-agent-program-isolation.patch`
-Issue/design: `patches/0002-multi-agent-program-isolation.DESIGN.md`
+## Unreleased
 
-**Problem.** The bridge holds a single global "current program" set by
-`select_program`. With one client that's fine, but when several clients drive
-the bridge concurrently (e.g. parallel sub-agents each auditing a different
-binary), their `select_program` calls race: an operating tool can run against
-the program another client just selected and silently return the wrong binary's
-data. This produced a false "binary X is mislabeled, re-import it" conclusion in
-practice.
+### Added
+- **Project mode and multi-program support.** `ghidra-mcp --headless --project DIR
+  --project-name NAME` serves every program in a project. Every tool takes an optional `program`
+  (name or project path) that never changes the default selection, so concurrent agents can't
+  operate on each other's binary (this was a real failure mode with the old global
+  `select_program`). GUI mode serves all open programs and can open more from the project.
+  `list_programs`, `select_program`, `open_program`, `project_status`.
+- **Read-only fallback.** If another process holds the project lock, the project opens
+  read-only; writes fail with `READ_ONLY`.
+- **Saving.** `save_program`; headless project sessions save changed programs on exit
+  (`--discard` to skip). Saves run off the Swing thread.
+- **Search.** `search_memory` (hex with `??`), `search_instructions` and `search_scalars` (paged),
+  `search_decompiled` (resumable with `next_function_offset`).
+- **Data types.** `list_data_types`, `get_data_type`, `create_struct`, `add_struct_field`,
+  `create_enum`, `add_enum_member`, `apply_data_type`.
+- **Call graph.** `get_call_graph` (multi-level edges; upstream's `get_function_calls` covers one
+  level with call sites).
+- **Editing.** `patch_bytes` (clears and re-disassembles overlapping instructions), `assemble`
+  (several instructions), `create_function`, `delete_function`, `create_label`, `undefine`,
+  `disassemble_at`, `undo`, `redo`.
+- **Analysis.** `analysis_status`, `reanalyze` (runs to completion headless).
+- **Scripts.** `run_script` / `list_scripts` run Java or PyGhidra scripts in-process on the live
+  program, in the GUI and headless. They replace the old `analyzeHeadless` subprocess, which could
+  not open a project the server already held.
+- **Imports.** `import_program` loads a binary into the served project, applies the cached PDB
+  matching the binary's exact GUID and age (the old code took any cached version), analyzes with an
+  optional timeout, runs post-scripts (FindCrypt by default), and saves.
+  `list_projects`, `--pdb-cache`, `--scripts-dir`.
+- **`ghidra-mcp-call`.** Runs MCP tools from the shell, with `+` batching and schema-aware
+  arguments. Replaces `cli_helper.py`.
+- **Concurrency.** The backend serves requests on a thread pool with serialized headless writes;
+  synchronous MCP tools run in worker threads instead of blocking the event loop. Slow tools use
+  a 900 s request timeout.
+- `tools/build-jar.sh` builds the extension jar without Gradle; ruff config and a CI lint step.
+  CI now runs on every branch.
 
-**Change.** A `with_program` decorator is applied to every program-operating
-tool (decompile/list/xref/rename/patch/etc. — 43 tools). It:
-- serializes program-bound tool calls on a re-entrant `_program_lock`, and
-- adds an optional `program` keyword. When provided, that program is selected
-  and the *entire* call runs under the lock, so no concurrent client can
-  re-select mid-call.
+### Changed
+- Tool names follow upstream 2.0: `read_bytes` → `read_memory`; `get_callers`/`get_callees` →
+  `get_call_graph(direction=…)` or `get_function_calls`; `import_into_master` →
+  `import_program`; `list_open_programs` → `list_programs`. Results are JSON objects, not text.
+- `scripts/SetPdbFromCache.java` matches the exact PDB GUID and age and finds the cache through
+  Ghidra's settings directory.
+- Bulk decompile and vault tooling moved to `tools/cerg/` with `CERG_*` environment overrides.
 
-`select_program` also now takes the lock.
-
-**How to use.**
-- Single client / interactive: nothing changes. Keep using `select_program`
-  once, then call tools; `program` defaults to `None` (current selection).
-- Multiple concurrent clients/agents: pass `program=` on **every** operating
-  call instead of relying on a prior `select_program`. Example:
-  ```
-  decompile_function(name="SslDecryptPacket", program="/ncryptsslp.dll")
-  list_exports(program="/mpsvc.dll")
-  ```
-  This makes select+operate atomic and race-free.
-
-**Compatibility.** Fully backward compatible — `program=None` reproduces the
-old behavior exactly. Requires a bridge restart to load. Validate after restart
-that tool schemas advertise the `program` kwarg (it is added via an augmented
-`__signature__`; if a FastMCP version ignores that, the lock still serializes
-calls so there is no regression, but per-call `program` would need explicit
-signature params instead).
-
-## import_into_master — apply cached PDB + fix post-analysis save
-Patch: `patches/0001-import_into_master-apply-cached-pdb-and-fix-save.patch`
-
-**Problem 1 (no symbols).** `import_into_master` ran auto-analysis but never
-applied PDBs, so freshly imported binaries had only `FUN_`-style names. Ghidra's
-PDB auto-discovery does not search the local symbol cache that `fetch_pdbs.py`
-populates.
-
-**Problem 2 (analysis not saved).** After analysis the code cancelled the task
-monitor to stop its timeout timer, then reused that *cancelled* monitor for
-`getDomainFile().save(monitor)` — which throws `CancelledException` every time.
-Result: the analyzed program was persisted **without** its analysis (every
-import logged "save failed").
-
-**Change.**
-1. Before analysis, locate the cached PDB (MS symbol-server cache layout, as
-   populated by `fetch_pdbs.py`) and point `PdbUniversalAnalyzer` /`PdbAnalyzer`
-   at it — an in-process port of `scripts/SetPdbFromCache.java`. Names now come
-   from the PDB.
-2. Save with a fresh `TaskMonitor.DUMMY` instead of the cancelled monitor, so
-   the analyzed state actually reaches disk.
-
-**How to use.** Run `fetch_pdbs.py <binary>` first (populates the cache), then
-`import_into_master(binary_path=..., program_name=...)`. The import log reports
-`pdb applied: <name>.pdb` on success. Requires a bridge restart to load.
+### Removed
+- `bridge_pyghidra.py` (use `ghidra-mcp --headless --project …`), `cli_helper.py` (use
+  `ghidra-mcp-call`), the old Maven build, `patches/` and `diffs/` (all in git history).
+- `import_binary` (subprocess import into another project); use `import_program` in a project
+  session for that project.
