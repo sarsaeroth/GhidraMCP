@@ -51,15 +51,23 @@ class GhidraBackend:
     def post(self, endpoint: str, **params: Any) -> Any:
         return self.request("POST", endpoint, params)
 
-    def request(self, method: str, endpoint: str, params: dict[str, Any] | None = None) -> Any:
-        """Calls the backend and returns the response's `data`, or raises BackendError."""
+    def request(
+        self,
+        method: str,
+        endpoint: str,
+        params: dict[str, Any] | None = None,
+        timeout: float | None = None,
+    ) -> Any:
+        """Calls the backend and returns the response's `data`, or raises BackendError.
+        `timeout` overrides the read timeout for slow operations."""
         params = {k: v for k, v in (params or {}).items() if v is not None}
+        timeouts = self.timeout if timeout is None else (self.timeout[0], timeout)
         url = urljoin(self.base_url, endpoint.lstrip("/"))
         try:
             if method == "GET":
-                response = self.session.get(url, params=params, timeout=self.timeout)
+                response = self.session.get(url, params=params, timeout=timeouts)
             else:
-                response = self.session.post(url, data=params, timeout=self.timeout)
+                response = self.session.post(url, data=params, timeout=timeouts)
         except requests.ConnectionError as e:
             raise BackendError(
                 "BACKEND_UNAVAILABLE",
@@ -69,7 +77,7 @@ class GhidraBackend:
         except requests.Timeout as e:
             raise BackendError(
                 "BACKEND_TIMEOUT",
-                f"The GhidraMCP backend did not respond within {self.timeout[1]}s",
+                f"The GhidraMCP backend did not respond within {timeouts[1]}s",
             ) from e
         except requests.RequestException as e:
             raise BackendError("BACKEND_UNAVAILABLE", str(e)) from e
@@ -126,7 +134,13 @@ class DeferredBackend(GhidraBackend):
         self.status = "failed"
         self._ready.set()
 
-    def request(self, method: str, endpoint: str, params: dict[str, Any] | None = None) -> Any:
+    def request(
+        self,
+        method: str,
+        endpoint: str,
+        params: dict[str, Any] | None = None,
+        timeout: float | None = None,
+    ) -> Any:
         if not self._ready.wait(self.wait_timeout):
             raise BackendError(
                 "NOT_READY",
@@ -134,4 +148,4 @@ class DeferredBackend(GhidraBackend):
             )
         if self._failure is not None:
             raise BackendError("HEADLESS_FAILED", self._failure)
-        return super().request(method, endpoint, params)
+        return super().request(method, endpoint, params, timeout)

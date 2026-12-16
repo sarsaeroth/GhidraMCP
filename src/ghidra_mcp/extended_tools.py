@@ -1,0 +1,275 @@
+"""The fork's MCP tools beyond upstream's set: search, data types, call graphs, patching,
+code-unit edits, analysis control and undo history. Registered by server.create_server; kept in
+their own module so upstream changes to server.py merge cleanly.
+
+Every program tool takes an optional `program` (name or project path)."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp.exceptions import ToolError
+
+from ghidra_mcp.backend import BackendError, GhidraBackend
+
+Result = dict[str, Any]
+
+# Operations that decompile many functions or run analysis can take minutes.
+SLOW_TIMEOUT = 900.0
+
+
+def register_extended_tools(mcp: FastMCP, backend: GhidraBackend) -> None:
+    def call(
+        method: str, endpoint: str, program: str | None, timeout: float | None = None, **params
+    ) -> Any:
+        try:
+            return backend.request(method, endpoint, {"program": program, **params}, timeout)
+        except BackendError as e:
+            raise ToolError(str(e)) from e
+
+    def get(endpoint: str, program: str | None, **params: Any) -> Any:
+        return call("GET", endpoint, program, **params)
+
+    def post(endpoint: str, program: str | None, **params: Any) -> Any:
+        return call("POST", endpoint, program, **params)
+
+    # ---- Program -------------------------------------------------------------------------
+
+    @mcp.tool()
+    def save_program(program: str | None = None) -> Result:
+        """Save the program to its project file so edits survive a restart. Headless project
+        sessions also save changed programs on exit."""
+        return post("save_program", program)
+
+    # ---- Search --------------------------------------------------------------------------
+
+    @mcp.tool()
+    def search_memory(
+        pattern: str,
+        start: str | None = None,
+        end: str | None = None,
+        offset: int = 0,
+        limit: int = 100,
+        program: str | None = None,
+    ) -> Result:
+        """Find a byte pattern in memory, e.g. "48 8b 05 ?? ?? ?? ??" or "e8????????"
+        ('??' matches any byte). Optionally bounded by start/end addresses. Each match includes
+        the containing function."""
+        return get(
+            "search_memory",
+            program,
+            pattern=pattern,
+            start=start,
+            end=end,
+            offset=offset,
+            limit=limit,
+        )
+
+    @mcp.tool()
+    def search_instructions(
+        pattern: str,
+        case_sensitive: bool = False,
+        offset: int = 0,
+        limit: int = 100,
+        program: str | None = None,
+    ) -> Result:
+        """Search disassembly text with a regex, e.g. "CALL.*Crypt" or "XOR EAX,EAX"."""
+        return get(
+            "search_instructions",
+            program,
+            pattern=pattern,
+            case_sensitive=case_sensitive,
+            offset=offset,
+            limit=limit,
+        )
+
+    @mcp.tool()
+    def search_scalars(
+        value: str, offset: int = 0, limit: int = 100, program: str | None = None
+    ) -> Result:
+        """Find instructions with an immediate operand equal to value (decimal or 0x hex), e.g.
+        a magic constant or an NTSTATUS code."""
+        return get("search_scalars", program, value=value, offset=offset, limit=limit)
+
+    @mcp.tool()
+    def search_decompiled(
+        pattern: str,
+        case_sensitive: bool = False,
+        function_offset: int = 0,
+        max_functions: int = 200,
+        max_results: int = 50,
+        program: str | None = None,
+    ) -> Result:
+        """Search decompiled C with a regex across functions (in address order). Decompiling is
+        slow, so one call covers at most max_functions functions; to continue, call again with
+        function_offset=next_function_offset (null when every function has been searched)."""
+        return call(
+            "GET",
+            "search_decompiled",
+            program,
+            SLOW_TIMEOUT,
+            pattern=pattern,
+            case_sensitive=case_sensitive,
+            function_offset=function_offset,
+            max_functions=max_functions,
+            max_results=max_results,
+        )
+
+    # ---- Data types ----------------------------------------------------------------------
+
+    @mcp.tool()
+    def list_data_types(
+        category: str | None = None,
+        filter: str | None = None,
+        offset: int = 0,
+        limit: int = 100,
+        program: str | None = None,
+    ) -> Result:
+        """List data types, optionally under a category path (e.g. "/winnt.h") and/or whose
+        name contains filter (case-insensitive)."""
+        return get(
+            "data_types", program, category=category, filter=filter, offset=offset, limit=limit
+        )
+
+    @mcp.tool()
+    def get_data_type(name: str, program: str | None = None) -> Result:
+        """Describe a data type: kind, size, and struct/union fields or enum members. Accepts C
+        names such as "char *" or "MY_STRUCT[4]"."""
+        return get("data_type", program, name=name)
+
+    @mcp.tool()
+    def create_struct(
+        name: str, category: str | None = None, size: int = 0, program: str | None = None
+    ) -> Result:
+        """Create an empty struct (size 0 grows as fields are added)."""
+        return post("create_struct", program, name=name, category=category, size=size)
+
+    @mcp.tool()
+    def add_struct_field(
+        struct_name: str,
+        field_type: str,
+        field_name: str | None = None,
+        offset: int = -1,
+        comment: str | None = None,
+        program: str | None = None,
+    ) -> Result:
+        """Add a field to a struct. offset=-1 appends; otherwise the field replaces whatever is
+        at that offset, growing the struct if needed. Returns the updated struct."""
+        return post(
+            "add_struct_field",
+            program,
+            struct_name=struct_name,
+            field_name=field_name,
+            field_type=field_type,
+            offset=offset,
+            comment=comment,
+        )
+
+    @mcp.tool()
+    def create_enum(
+        name: str, category: str | None = None, size: int = 4, program: str | None = None
+    ) -> Result:
+        """Create an empty enum of 1, 2, 4 or 8 bytes."""
+        return post("create_enum", program, name=name, category=category, size=size)
+
+    @mcp.tool()
+    def add_enum_member(
+        enum_name: str, member_name: str, value: str, program: str | None = None
+    ) -> Result:
+        """Add a member to an enum. value is decimal or 0x hex. Returns the updated enum."""
+        return post(
+            "add_enum_member", program, enum_name=enum_name, member_name=member_name, value=value
+        )
+
+    @mcp.tool()
+    def apply_data_type(address: str, type_name: str, program: str | None = None) -> Result:
+        """Define data of a type at an address (e.g. a struct over a global), clearing
+        conflicting data."""
+        return post("apply_data_type", program, address=address, type_name=type_name)
+
+    # ---- Call graph ----------------------------------------------------------------------
+
+    @mcp.tool()
+    def get_call_graph(
+        address: str | None = None,
+        name: str | None = None,
+        direction: Literal["both", "callers", "callees"] = "both",
+        depth: int = 2,
+        program: str | None = None,
+    ) -> Result:
+        """Multi-level call graph around a function (by address, preferred, or name) as edges
+        {caller, callee, depth}, depth up to 6. For one level with call sites use
+        get_function_calls."""
+        if not address and not name:
+            raise ToolError("[MISSING_PARAMETER] address or name is required")
+        return get(
+            "call_graph", program, address=address, name=name, direction=direction, depth=depth
+        )
+
+    # ---- Patching and code units ---------------------------------------------------------
+
+    @mcp.tool()
+    def patch_bytes(address: str, bytes: str, program: str | None = None) -> Result:
+        """Overwrite memory with hex bytes, e.g. "90 90" or "c3". Instructions in the range are
+        cleared and re-disassembled. Returns old and new bytes."""
+        return post("patch_bytes", program, address=address, bytes=bytes)
+
+    @mcp.tool()
+    def assemble(address: str, instruction: str, program: str | None = None) -> Result:
+        """Assemble instruction(s) at an address and write them, e.g. "MOV EAX, 0x1; RET"
+        (separate several with ';')."""
+        return post("assemble", program, address=address, instruction=instruction)
+
+    @mcp.tool()
+    def create_function(
+        address: str, name: str | None = None, program: str | None = None
+    ) -> Result:
+        """Create a function at an address that analysis missed."""
+        return post("create_function", program, address=address, name=name)
+
+    @mcp.tool()
+    def delete_function(address: str, program: str | None = None) -> Result:
+        """Delete the function starting at an address; its instructions stay."""
+        return post("delete_function", program, address=address)
+
+    @mcp.tool()
+    def create_label(address: str, name: str, program: str | None = None) -> Result:
+        """Create a user-defined label at an address."""
+        return post("create_label", program, address=address, name=name)
+
+    @mcp.tool()
+    def undefine(address: str, length: int = 1, program: str | None = None) -> Result:
+        """Clear instructions and data over [address, address+length) so the bytes can be
+        re-disassembled or re-typed."""
+        return post("undefine", program, address=address, length=length)
+
+    @mcp.tool()
+    def disassemble_at(address: str, program: str | None = None) -> Result:
+        """Disassemble at an address, following flow (e.g. after undefine)."""
+        return post("disassemble_at", program, address=address)
+
+    @mcp.tool()
+    def undo(steps: int = 1, program: str | None = None) -> Result:
+        """Undo the last change(s) to the program."""
+        return post("undo", program, steps=steps)
+
+    @mcp.tool()
+    def redo(steps: int = 1, program: str | None = None) -> Result:
+        """Redo previously undone change(s)."""
+        return post("redo", program, steps=steps)
+
+    # ---- Analysis ------------------------------------------------------------------------
+
+    @mcp.tool()
+    def analysis_status(program: str | None = None) -> Result:
+        """Whether auto-analysis is running or has run, with function/symbol/memory counts."""
+        return get("analysis_status", program)
+
+    @mcp.tool()
+    def reanalyze(
+        start: str | None = None, end: str | None = None, program: str | None = None
+    ) -> Result:
+        """Re-run auto-analysis on a range (or the whole program). Headless: returns when
+        analysis finishes. GUI: Ghidra runs it in the background; poll analysis_status."""
+        return call("POST", "reanalyze", program, SLOW_TIMEOUT, start=start, end=end)

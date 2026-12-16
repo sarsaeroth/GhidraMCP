@@ -8,6 +8,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 
 from ghidra_mcp.backend import BackendError, GhidraBackend
+from ghidra_mcp.extended_tools import register_extended_tools
 
 CAP_GUI_CONTEXT = "gui_context"
 CAP_PROJECT = "project"
@@ -324,5 +325,7 @@ def create_server(
         """Set the end-of-line comment at an address (shown in the disassembly). An empty comment
         clears it."""
         return post("set_disassembly_comment", program, address=address, comment=comment)
+
+    register_extended_tools(mcp, backend)
 
     return mcp
