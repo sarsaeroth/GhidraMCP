@@ -102,13 +102,16 @@ def register_extended_tools(
         body: str | None = None,
         type: Literal["java", "python"] = "java",
         args: list[str] | None = None,
+        interactive: bool = False,
         program: str | None = None,
     ) -> Result:
         """Run a Ghidra script in-process against the live program and return its output.
         Give either `script` (a file name from list_scripts, or an absolute path) or `body`
         (source text: a Java class extending GhidraScript, or Python when PyGhidra is
         available). The script sees currentProgram, and its changes apply to the program like
-        any other edit."""
+        any other edit (one undo step). Headless, ask* calls read `args` in order. In the
+        Ghidra GUI they open dialogs, so scripts that prompt are refused unless
+        `interactive` is set and the user will answer them."""
         if not script and not body:
             raise ToolError("[MISSING_PARAMETER] script or body is required")
         return call(
@@ -120,6 +123,7 @@ def register_extended_tools(
             body=body,
             type=type,
             args="\n".join(args or []),
+            interactive=interactive,
         )
 
     if project_mode:
@@ -382,14 +386,18 @@ def register_extended_tools(
         return post("disassemble_at", program, address=address)
 
     @mcp.tool()
-    def undo(steps: int = 1, program: str | None = None) -> Result:
-        """Undo the last change(s) to the program."""
-        return post("undo", program, steps=steps)
+    def undo(steps: int = 1, force: bool = False, program: str | None = None) -> Result:
+        """Undo the last change(s) made through MCP. The undo list is shared with the Ghidra
+        user, so undo stops at a change MCP did not make (`stopped_at`; CONFLICT if it is
+        the very next one). Pass force=true only when the user asks for that change to be
+        undone."""
+        return post("undo", program, steps=steps, force=force)
 
     @mcp.tool()
-    def redo(steps: int = 1, program: str | None = None) -> Result:
-        """Redo previously undone change(s)."""
-        return post("redo", program, steps=steps)
+    def redo(steps: int = 1, force: bool = False, program: str | None = None) -> Result:
+        """Redo previously undone MCP change(s); like undo, stops at others' changes unless
+        force=true."""
+        return post("redo", program, steps=steps, force=force)
 
     # ---- Analysis ------------------------------------------------------------------------
 

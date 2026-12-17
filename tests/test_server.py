@@ -81,7 +81,6 @@ GLOBAL_TOOLS = {
     "list_scripts",
     "import_program",
     "list_projects",
-    *GUI_ONLY_TOOLS,
 }
 
 
@@ -147,3 +146,22 @@ def test_slow_calls_run_concurrently(fake_backend):
     start = time.monotonic()
     asyncio.run(four_calls())
     assert time.monotonic() - start < 2.5
+
+
+def test_undo_redo_and_scripts_forward_gui_safety_flags(fake_backend):
+    for route in ("/undo", "/redo", "/run_script"):
+        fake_backend.ok(route, {"steps": 1, "succeeded": True})
+    mcp = create_server(GhidraBackend(fake_backend.url))
+    call(mcp, "undo")
+    assert fake_backend.requests[-1][2]["force"] in ("false", "False")
+    call(mcp, "redo", force=True, steps=2)
+    assert fake_backend.requests[-1][2]["force"] in ("true", "True")
+    call(mcp, "run_script", script="X.java", interactive=True)
+    assert fake_backend.requests[-1][2]["interactive"] in ("true", "True")
+
+
+def test_gui_cursor_tools_forward_program(fake_backend):
+    fake_backend.ok("/current_function", {"name": "main"})
+    mcp = create_server(GhidraBackend(fake_backend.url), capabilities={"gui_context"})
+    call(mcp, "get_current_function", program="/a.exe")
+    assert fake_backend.requests[-1][2] == {"program": "/a.exe"}

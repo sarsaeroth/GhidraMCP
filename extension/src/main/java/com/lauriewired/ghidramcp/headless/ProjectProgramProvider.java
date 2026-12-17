@@ -157,7 +157,9 @@ public class ProjectProgramProvider implements ProgramProvider {
 	public <T> T runWrite(Supplier<T> action) {
 		if (readOnly) {
 			throw new McpException("READ_ONLY", 409,
-				"The project is open read-only (another process holds its lock)");
+				"The project is open read-only (--read-only, or another process holds its " +
+					"lock). If the Ghidra GUI has it open, use its GhidraMCP plugin " +
+					"(--ghidra-server) to make changes.");
 		}
 		writeLock.lock();
 		try {

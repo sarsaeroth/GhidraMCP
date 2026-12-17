@@ -81,6 +81,20 @@ uv sync --extra headless          # or: pip install -e '.[headless]'
 
 Claude Code: `claude mcp add ghidra -- uv run --directory /ABS/PATH/GhidraMCP ghidra-mcp`
 
+GUI mode is built to work alongside you without taking over Ghidra:
+- The default program follows your active tab. `select_program` pins a different default for
+  agents but never switches your view.
+- Programs an agent asks for by `program=` (or `open_program`) open in the background, with no
+  new tab. Their changes are saved when the plugin shuts down, unless you have the same program
+  open (then Ghidra asks you, as usual).
+- Every agent change is one undo step named `MCP: …`, so you can see and undo it with Ctrl+Z.
+  The agent's `undo`/`redo` stop at your changes (`force=true` overrides).
+- Scripts that call `ask*` or `popup` would open a dialog, so `run_script` refuses them unless
+  `interactive=true` (someone is there to answer). In the GUI, Ghidra ignores script args for
+  `ask*`.
+- `get_current_address`/`get_current_function` report where your cursor is, and fail clearly
+  if it is in a different program from the one requested.
+
 ### Headless: one binary
 
 ```bash
@@ -102,7 +116,8 @@ ghidra-mcp --headless --project ~/projects --project-name windows \
 - Programs open on first use and stay open. Changed programs are saved on exit (`--discard`
   to skip).
 - If another process holds the project lock, the server falls back to **read-only**: reads work,
-  and writes fail with `READ_ONLY`.
+  and writes fail with `READ_ONLY`. If that process is Ghidra itself, connect to its plugin
+  (GUI mode) to make changes.
 - `import_program` adds binaries to the project (see below).
 
 For any server mode, `--transport streamable-http --mcp-port 8081` serves MCP at
@@ -136,9 +151,9 @@ Fork additions:
 | Search | `search_memory` (hex, `??` wildcards), `search_instructions` (regex), `search_scalars`, `search_decompiled` (regex, resumable via `next_function_offset`) |
 | Data types | `list_data_types`, `get_data_type`, `create_struct`, `add_struct_field`, `create_enum`, `add_enum_member`, `apply_data_type` |
 | Call graph | `get_call_graph` (callers/callees/both, depth ≤ 6) |
-| Patching | `patch_bytes`, `assemble` (`;`-separated), `create_function`, `delete_function`, `create_label`, `undefine`, `disassemble_at`, `undo`, `redo` |
+| Patching | `patch_bytes`, `assemble` (`;`-separated), `create_function`, `delete_function`, `create_label`, `undefine`, `disassemble_at`, `undo`, `redo` (MCP's own changes only, unless `force`) |
 | Analysis | `analysis_status`, `reanalyze` (blocks until done in headless) |
-| Scripts | `list_scripts`, `run_script` (file name/path or inline `body`; Java or Python) |
+| Scripts | `list_scripts`, `run_script` (file name/path or inline `body`; Java or Python; one undo step) |
 | Project (headless) | `import_program`, `list_projects` |
 
 Errors come back as MCP tool errors with a stable code, such as `[AMBIGUOUS_NAME] …`,

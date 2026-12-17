@@ -683,7 +683,7 @@ public class GhidraAnalysisService {
 
 	private <T> T write(Program program, String transactionName, WriteAction<T> action) {
 		return writeExecutor.execute(() -> {
-			int tx = program.startTransaction(transactionName);
+			int tx = program.startTransaction(ExtendedAnalysisService.TX_PREFIX + transactionName);
 			boolean commit = false;
 			try {
 				T result = action.run();

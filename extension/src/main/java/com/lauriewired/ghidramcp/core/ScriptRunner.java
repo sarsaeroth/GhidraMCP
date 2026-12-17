@@ -21,6 +21,7 @@ import com.lauriewired.ghidramcp.core.ExtModel.ScriptRun;
 import generic.jar.ResourceFile;
 import ghidra.app.plugin.core.osgi.BundleHost;
 import ghidra.app.script.GhidraScript;
+import ghidra.app.script.GhidraScript.AnalysisMode;
 import ghidra.app.script.GhidraScriptProvider;
 import ghidra.app.script.GhidraScriptUtil;
 import ghidra.app.script.GhidraState;
@@ -29,6 +30,7 @@ import ghidra.framework.model.Project;
 import ghidra.framework.plugintool.PluginTool;
 import ghidra.program.model.listing.Program;
 import ghidra.program.util.ProgramLocation;
+import ghidra.util.SystemUtilities;
 import ghidra.util.task.TaskMonitor;
 
 /**
@@ -42,6 +44,13 @@ public final class ScriptRunner {
 	private static final Pattern JAVA_CLASS =
 		Pattern.compile("public\\s+class\\s+([A-Za-z_$][A-Za-z0-9_$]*)");
 
+	/**
+	 * Calls that open a modal dialog in the GUI. There, Ghidra ignores script arguments for
+	 * ask* methods and always prompts, so an unattended agent's request would hang.
+	 */
+	private static final Pattern PROMPTS =
+		Pattern.compile("\\b(ask[A-Z][A-Za-z]*|popup)\\s*\\(");
+
 	private ScriptRunner() {
 	}
 
@@ -52,9 +61,11 @@ public final class ScriptRunner {
 	 *     ignored when body is given
 	 * @param body script source to run instead of a file
 	 * @param type "java" or "python", for body
+	 * @param interactive in the GUI, run even if the script prompts the user (someone at the
+	 *     screen will answer the dialogs); ignored headless, where prompts read script args
 	 */
 	public static ScriptRun run(PluginTool tool, Project project, Program program, String script,
-			String body, String type, List<String> args, List<File> extraDirs,
+			String body, String type, List<String> args, List<File> extraDirs, boolean interactive,
 			TaskMonitor monitor) {
 		Path tempDir = null;
 		try {
@@ -65,6 +76,15 @@ public final class ScriptRunner {
 			}
 			else {
 				file = resolve(script, extraDirs);
+			}
+			if (!interactive && !SystemUtilities.isInHeadlessMode()) {
+				List<String> prompts = promptingCalls(Files.readString(file.toPath()));
+				if (!prompts.isEmpty()) {
+					throw new McpException("PROMPTS_USER", 409, file.getName() +
+						" calls " + String.join(", ", prompts) + ", which opens a dialog in " +
+						"the Ghidra GUI (script args are only used headless). Pass " +
+						"interactive=true if someone will answer it.");
+				}
 			}
 			return execute(tool, project, program, file, tempDir != null, args, monitor);
 		}
@@ -104,7 +124,21 @@ public final class ScriptRunner {
 				ProgramLocation location = program != null
 						? new ProgramLocation(program, program.getMinAddress()) : null;
 				GhidraState state = new GhidraState(tool, project, program, location, null, null);
-				script.execute(state, new ScriptControls(writer, writer, monitor));
+				// An outer transaction names the script's changes as MCP's in the undo list, so
+				// undo can tell them from the user's. Analysis-worker scripts run their changes
+				// on the analysis thread in their own transaction, so they are left alone.
+				boolean wrap = program != null &&
+					script.getScriptAnalysisMode() == AnalysisMode.ENABLED;
+				int tx = wrap ? program.startTransaction(
+					ExtendedAnalysisService.TX_PREFIX + "run_script " + file.getName()) : -1;
+				try {
+					script.execute(state, new ScriptControls(writer, writer, monitor));
+				}
+				finally {
+					if (wrap) {
+						program.endTransaction(tx, true);
+					}
+				}
 			}
 			catch (Exception e) {
 				Throwable cause = e.getCause() != null && e.getMessage() == null ? e.getCause() : e;
@@ -124,6 +158,18 @@ public final class ScriptRunner {
 			}
 			GhidraScriptUtil.releaseBundleHostReference();
 		}
+	}
+
+	/** @return the distinct prompting calls (askString, popup, ...) in a script's source */
+	public static List<String> promptingCalls(String source) {
+		List<String> found = new ArrayList<>();
+		Matcher m = PROMPTS.matcher(source);
+		while (m.find()) {
+			if (!found.contains(m.group(1))) {
+				found.add(m.group(1));
+			}
+		}
+		return found;
 	}
 
 	/** Lists scripts in Ghidra's script directories and the extra directories. */

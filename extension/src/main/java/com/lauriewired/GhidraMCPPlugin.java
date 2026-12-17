@@ -28,6 +28,7 @@ public class GhidraMCPPlugin extends Plugin {
 	private static final int DEFAULT_PORT = 8080;
 
 	private BackendHttpServer backend;
+	private GuiProgramProvider provider;
 
 	public GhidraMCPPlugin(PluginTool tool) {
 		super(tool);
@@ -41,7 +42,8 @@ public class GhidraMCPPlugin extends Plugin {
 		super.init();
 		Options options = tool.getOptions(OPTION_CATEGORY_NAME);
 		int port = options.getInt(PORT_OPTION_NAME, DEFAULT_PORT);
-		backend = new BackendHttpServer(new GuiProgramProvider(tool));
+		provider = new GuiProgramProvider(tool);
+		backend = new BackendHttpServer(provider);
 		try {
 			backend.start(port);
 		}
@@ -56,6 +58,10 @@ public class GhidraMCPPlugin extends Plugin {
 		if (backend != null) {
 			backend.stop();
 			backend = null;
+		}
+		if (provider != null) {
+			provider.close();
+			provider = null;
 		}
 		super.dispose();
 	}

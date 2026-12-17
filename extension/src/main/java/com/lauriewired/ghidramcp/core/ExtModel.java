@@ -114,8 +114,9 @@ public final class ExtModel {
 	public record Disassembled(String address, long bytes) {
 	}
 
+	/** stoppedAt: the change that was not made through MCP, if undo/redo stopped there. */
 	public record History(int steps, boolean canUndo, boolean canRedo, String nextUndo,
-			String nextRedo) {
+			String nextRedo, String stoppedAt) {
 	}
 
 	// ---- Analysis ------------------------------------------------------------------------------

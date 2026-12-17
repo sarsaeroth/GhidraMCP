@@ -7,6 +7,7 @@ import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 
 import com.lauriewired.ghidramcp.core.ExtModel.ImportRequest;
+import com.lauriewired.ghidramcp.core.ExtendedAnalysisService;
 import com.lauriewired.ghidramcp.core.ExtModel.ImportResult;
 import com.lauriewired.ghidramcp.core.ExtModel.ScriptRun;
 import com.lauriewired.ghidramcp.core.McpException;
@@ -99,7 +100,7 @@ public final class ProjectImporter {
 		for (String script : req.postScripts()) {
 			try {
 				runs.add(ScriptRunner.run(null, project, program, script, null, null, List.of(),
-					provider.scriptDirectories(), TaskMonitor.DUMMY));
+					provider.scriptDirectories(), false, TaskMonitor.DUMMY));
 			}
 			catch (McpException e) {
 				// The import itself succeeded; report the script failure alongside it.
@@ -112,7 +113,7 @@ public final class ProjectImporter {
 	}
 
 	private static void analyze(Program program, TaskMonitor monitor) {
-		int tx = program.startTransaction("ghidra-mcp: analyze");
+		int tx = program.startTransaction(ExtendedAnalysisService.TX_PREFIX + "analyze");
 		boolean commit = false;
 		GhidraScriptUtil.acquireBundleHostReference();
 		try {

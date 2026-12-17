@@ -106,8 +106,8 @@ public final class BackendHttpServer {
 		get("/strings", (q, p) -> service.listStrings(p, q.optional("filter"), q.offset(), q.limit(200)));
 
 		get("/function", (q, p) -> service.getFunction(p, q.required("address")));
-		get("/current_address", (q, p) -> Map.of("address", currentAddress().toString()));
-		get("/current_function", (q, p) -> service.getFunctionContaining(p, currentAddress()));
+		get("/current_address", (q, p) -> Map.of("address", currentAddress(p).toString()));
+		get("/current_function", (q, p) -> service.getFunctionContaining(p, currentAddress(p)));
 		get("/decompile", (q, p) -> service.decompileByName(p, q.required("name"), monitor));
 		get("/decompile_function", (q, p) -> service.decompileByAddress(p, q.required("address"), monitor));
 		get("/disassemble_function", (q, p) -> service.disassemble(p, q.required("address"), q.offset(), q.limit(500)));
@@ -144,8 +144,8 @@ public final class BackendHttpServer {
 		routes.put(path, new Route(method, false, handler));
 	}
 
-	private Address currentAddress() {
-		return provider.getCurrentAddress();
+	private Address currentAddress(Program program) {
+		return provider.getCurrentAddress(program);
 	}
 
 	private Map<String, Object> health(Program program) {

@@ -73,13 +73,16 @@ def create_server(
     @mcp.tool()
     def select_program(program: str) -> Result:
         """Make a program the default for calls that do not pass `program`. Affects every client
-        of this server; with several agents, pass `program` on each call instead."""
+        of this server; with several agents, pass `program` on each call instead. In the
+        Ghidra GUI this does not switch the user's view; without it the default follows the
+        user's active tab."""
         return post("select_program", selector=program)
 
     @mcp.tool()
     def open_program(path: str) -> Result:
         """Open a program from the project by path or unique name, without changing the
-        default program."""
+        default program. In the Ghidra GUI it opens in the background (no new tab); passing
+        `program` to any tool does the same automatically."""
         return post("open_program", path=path)
 
     # ---- Listings --------------------------------------------------------------------------
@@ -156,14 +159,15 @@ def create_server(
     if gui_context:
 
         @mcp.tool()
-        def get_current_address() -> Result:
-            """Get the address currently selected in the Ghidra GUI listing."""
-            return get("current_address")
+        def get_current_address(program: str | None = None) -> Result:
+            """Get the address currently selected in the Ghidra GUI listing. Fails with
+            CONFLICT, naming the right program, if the cursor is in another program."""
+            return get("current_address", program)
 
         @mcp.tool()
-        def get_current_function() -> Result:
+        def get_current_function(program: str | None = None) -> Result:
             """Get the function containing the address currently selected in the Ghidra GUI."""
-            return get("current_function")
+            return get("current_function", program)
 
     @mcp.tool()
     def decompile_function(name: str, program: str | None = None) -> Result:

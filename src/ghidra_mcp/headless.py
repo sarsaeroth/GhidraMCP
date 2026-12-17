@@ -220,7 +220,11 @@ class HeadlessSession:
                     f"Project '{name}' in {project_dir} is locked; close it in the Ghidra GUI "
                     f"(or any other headless session) first"
                 ) from e
-            logger.warning("Project '%s' is locked by another process; opening it read-only", name)
+            logger.warning(
+                "Project '%s' is locked by another process; opening it read-only. If Ghidra "
+                "has it open, connect to its GhidraMCP plugin (--ghidra-server) to make changes.",
+                name,
+            )
             return self._open_project_read_only(project_dir, name)
 
     def _open_project_read_only(self, project_dir: Path, name: str):

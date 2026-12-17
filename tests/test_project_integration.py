@@ -97,12 +97,17 @@ def test_edits_are_saved_on_close(project_dir):
 
 
 @pytest.fixture(scope="module")
-def project(project_dir):
+def project_session(project_dir):
     session, mcp = open_session(project_dir)
     try:
-        yield mcp
+        yield session, mcp
     finally:
         session.close()
+
+
+@pytest.fixture(scope="module")
+def project(project_session):
+    return project_session[1]
 
 
 def test_lists_every_program_with_no_default(project):
@@ -277,3 +282,73 @@ def test_run_python_script_body(project):
         raise
     assert run["succeeded"], run["error"]
     assert f"py={ELF}" in run["output"]
+
+
+def java_program(session, name):
+    return session._server.provider().getProgram(name)
+
+
+def user_label(program, name):
+    """Makes a change the way the Ghidra user would: its own transaction, not MCP's."""
+    import jpype
+
+    source = jpype.JClass("ghidra.program.model.symbol.SourceType").USER_DEFINED
+    tx = program.startTransaction(f"User label {name}")
+    try:
+        program.getSymbolTable().createLabel(program.getMinAddress(), name, source)
+    finally:
+        program.endTransaction(tx, True)
+
+
+def test_undo_stops_at_changes_mcp_did_not_make(project_session):
+    session, mcp = project_session
+    program = java_program(session, ELF)
+    start = str(program.getMinAddress().add(1))
+    user_label(program, "users_label")
+    made = call(mcp, "create_label", address=start, name="agents_label", program=ELF)
+    assert made
+
+    undone = call(mcp, "undo", steps=5, program=ELF)
+    assert undone["steps"] == 1
+    assert undone["stopped_at"] == "User label users_label"
+    with pytest.raises(ToolError, match="CONFLICT.*User label users_label.*force=true"):
+        asyncio.run(mcp.call_tool("undo", {"program": ELF}))
+    assert call(mcp, "undo", force=True, program=ELF)["steps"] == 1
+
+    with pytest.raises(ToolError, match="CONFLICT"):
+        asyncio.run(mcp.call_tool("redo", {"program": ELF}))
+    redone = call(mcp, "redo", steps=2, force=True, program=ELF)
+    assert redone["steps"] == 2 and redone["next_undo"].startswith("MCP: ")
+
+
+def test_script_changes_are_one_mcp_undo_step(project_session):
+    session, mcp = project_session
+    program = java_program(session, ELF)
+    body = JAVA_SCRIPT.replace(
+        'createLabel(currentProgram.getMinAddress(), "probe_label", true);',
+        'createLabel(currentProgram.getMinAddress().add(2), "script_a", true);\n'
+        '        createLabel(currentProgram.getMinAddress().add(3), "script_b", true);',
+    )
+    assert body != JAVA_SCRIPT
+    run = call(mcp, "run_script", body=body, program=ELF)
+    assert run["succeeded"], run["error"]
+
+    def labels():
+        table = program.getSymbolTable()
+        return {n for n in ("script_a", "script_b") if list(table.getSymbols(n))}
+
+    assert labels() == {"script_a", "script_b"}
+    undone = call(mcp, "undo", program=ELF)
+    assert undone["steps"] == 1 and undone["next_redo"].startswith("MCP: run_script ")
+    assert labels() == set()
+    call(mcp, "redo", program=ELF)
+    assert labels() == {"script_a", "script_b"}
+
+
+def test_prompting_calls_are_detected():
+    import jpype
+
+    runner = jpype.JClass("com.lauriewired.ghidramcp.core.ScriptRunner")
+    source = 'a = askString("t", "m")\npopup ("hi")\nb = askString("x", "y")\nmy_ask(1)\n'
+    assert list(runner.promptingCalls(source)) == ["askString", "popup"]
+    assert list(runner.promptingCalls("println(getScriptArgs()[0]);")) == []

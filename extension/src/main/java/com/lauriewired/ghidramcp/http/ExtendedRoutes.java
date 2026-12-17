@@ -52,7 +52,7 @@ final class ExtendedRoutes {
 		s.route("POST", "/run_script", (q, p) -> provider.runExclusive(() -> ScriptRunner.run(
 			provider.getTool(), provider.getProject(), p, q.optional("script"), q.optional("body"),
 			q.optional("type"), lines(q.optional("args")), provider.scriptDirectories(),
-			monitor)));
+			bool(q, "interactive"), monitor)));
 
 		// ---- Search ------------------------------------------------------------------------
 		s.get("/search_memory", (q, p) -> ext.searchMemory(p, q.required("pattern"),
@@ -98,8 +98,8 @@ final class ExtendedRoutes {
 		s.post("/undefine", (q, p) -> ext.undefine(p, q.required("address"),
 			q.intParam("length", 1)));
 		s.post("/disassemble_at", (q, p) -> ext.disassembleAt(p, q.required("address")));
-		s.post("/undo", (q, p) -> ext.undo(p, q.intParam("steps", 1)));
-		s.post("/redo", (q, p) -> ext.redo(p, q.intParam("steps", 1)));
+		s.post("/undo", (q, p) -> ext.undo(p, q.intParam("steps", 1), bool(q, "force")));
+		s.post("/redo", (q, p) -> ext.redo(p, q.intParam("steps", 1), bool(q, "force")));
 
 		// ---- Analysis ----------------------------------------------------------------------
 		s.get("/analysis_status", (q, p) -> ext.analysisStatus(p));

@@ -39,6 +39,12 @@ upstream's 2.0 structure (branch `port-upstream`, December 2026).
 - **Concurrency.** The backend serves requests on a thread pool with serialized headless writes;
   synchronous MCP tools run in worker threads instead of blocking the event loop. Slow tools use
   a 900 s request timeout.
+- **GUI mode works alongside the user.** `select_program` pins the agents' default instead of
+  switching the user's tab; `program=`/`open_program` open project programs in the background;
+  every MCP change is an undo step named `MCP: …` (a script run is one step); `undo`/`redo`
+  stop at changes MCP did not make unless `force=true`; `run_script` refuses scripts that
+  would open dialogs unless `interactive=true`; the cursor tools take `program` and report when
+  the cursor is in another program.
 - `tools/build-jar.sh` builds the extension jar without Gradle; ruff config and a CI lint step.
   CI now runs on every branch.
 

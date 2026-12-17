@@ -67,6 +67,9 @@ import ghidra.util.task.TaskMonitor;
  */
 public class ExtendedAnalysisService {
 
+	/** Prefix of every transaction MCP makes; the undo list shows it, and undo scopes by it. */
+	public static final String TX_PREFIX = "MCP: ";
+
 	public static final int MAX_PATCH_LENGTH = 4096;
 	public static final int MAX_CALL_GRAPH_DEPTH = 6;
 	public static final int MAX_CALL_GRAPH_EDGES = 2000;
@@ -530,22 +533,37 @@ public class ExtendedAnalysisService {
 		});
 	}
 
-	public History undo(Program program, int steps) {
-		return history(program, steps, true);
+	/**
+	 * Undoes MCP's own changes. Stops at a change that was not made through MCP (the user's, in
+	 * the GUI) unless force is set: the undo stack is shared with the user.
+	 */
+	public History undo(Program program, int steps, boolean force) {
+		return history(program, steps, true, force);
 	}
 
-	public History redo(Program program, int steps) {
-		return history(program, steps, false);
+	public History redo(Program program, int steps, boolean force) {
+		return history(program, steps, false, force);
 	}
 
-	private History history(Program program, int steps, boolean undo) {
+	/** @return whether a transaction (undo list entry) was made through MCP */
+	public static boolean isMcpChange(String transactionName) {
+		return transactionName != null && transactionName.startsWith(TX_PREFIX);
+	}
+
+	private History history(Program program, int steps, boolean undo, boolean force) {
 		if (steps < 1 || steps > 100) {
 			throw McpException.invalidParameter("steps must be between 1 and 100");
 		}
 		return writeExecutor.execute(() -> {
 			int done = 0;
+			String stoppedAt = null;
 			try {
 				while (done < steps && (undo ? program.canUndo() : program.canRedo())) {
+					String next = undo ? program.getUndoName() : program.getRedoName();
+					if (!force && !isMcpChange(next)) {
+						stoppedAt = next;
+						break;
+					}
 					if (undo) {
 						program.undo();
 					}
@@ -559,12 +577,17 @@ public class ExtendedAnalysisService {
 				throw McpException.failed((undo ? "Undo" : "Redo") + " failed: " + e.getMessage(),
 					e);
 			}
+			if (done == 0 && stoppedAt != null) {
+				throw McpException.conflict("The next change to " + (undo ? "undo" : "redo") +
+					" ('" + stoppedAt + "') was not made through MCP. Pass force=true to " +
+					(undo ? "undo" : "redo") + " it anyway.");
+			}
 			if (done == 0) {
 				throw McpException.notFound("Nothing to " + (undo ? "undo" : "redo"));
 			}
 			return new History(done, program.canUndo(), program.canRedo(),
 				program.canUndo() ? program.getUndoName() : null,
-				program.canRedo() ? program.getRedoName() : null);
+				program.canRedo() ? program.getRedoName() : null, stoppedAt);
 		});
 	}
 
@@ -636,7 +659,7 @@ public class ExtendedAnalysisService {
 
 	private <T> T write(Program program, String transactionName, WriteAction<T> action) {
 		return writeExecutor.execute(() -> {
-			int tx = program.startTransaction(transactionName);
+			int tx = program.startTransaction(TX_PREFIX + transactionName);
 			boolean commit = false;
 			try {
 				T result = action.run();

@@ -124,6 +124,11 @@ public interface ProgramProvider {
 		throw McpException.unsupported("The current GUI location is not available in " + mode() + " mode");
 	}
 
+	/** @return the cursor's address, checking that the cursor is in the given program */
+	default Address getCurrentAddress(Program program) {
+		return getCurrentAddress();
+	}
+
 	/** @return a data type service for type lookups, or null if none is available */
 	default DataTypeQueryService getDataTypeService() {
 		return null;
