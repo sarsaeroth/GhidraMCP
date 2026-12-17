@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "ghidramcp",
+  "project_id": "2a51a6da-5ac1-4c5b-9c7a-523321319e07"
+}
